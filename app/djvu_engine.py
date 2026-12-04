@@ -2355,7 +2355,7 @@ class DjVuEngine:
             jbig2_allowed = (not is_legacy) and (prof.bitonal_codec != BitonalCodec.CCITT_G4)
             jbig2_bin = (
                 find_jbig2_exe(
-                    eff_options.jbig2_path or self._preferred_jbig2,
+                    prof.jbig2_path or eff_options.jbig2_path,
                     extra_dirs=(self.djvulibre_dir,),
                 )
                 if jbig2_allowed

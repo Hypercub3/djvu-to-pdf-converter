@@ -34,7 +34,7 @@ A Windows desktop batch utility for converting `.djvu` and `.djv` documents to h
 ## Requirements
 
 1. **DjVuLibre** (`ddjvu`, `djvused`, `djvudump`) — auto-detected from `C:\Program Files (x86)\DjVuLibre`, `C:\Program Files\DjVuLibre`, or configurable in the **Settings** tab.
-2. *(Optional)* **`jbig2enc`** (`jbig2.exe`) — auto-detected from `PATH`, `tools\jbig2.exe`, or configurable in **Settings** for multi-page JBIG2 symbol compression.
+2. *(Optional)* **`jbig2enc`** (`jbig2.exe`) — auto-detected from `PATH`, `tools\jbig2.exe`, or configurable per profile in **Customize... → Compression & Codecs** for multi-page JBIG2 symbol compression.
 3. **Python 3.10+** with packages in `requirements.txt`:
    ```powershell
    pip install -r requirements.txt

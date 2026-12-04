@@ -22,7 +22,6 @@ def load_app_settings() -> AppSettings:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         settings.djvulibre_dir = str(data.get("djvulibre_dir", ""))
-        settings.jbig2_path = str(data.get("jbig2_path", ""))
         settings.default_output_folder = str(data.get("default_output_folder", default_out))
         settings.save_alongside_source = bool(data.get("save_alongside_source", False))
         cp_raw = str(data.get("conflict_policy", ConflictPolicy.RENAME.value))
@@ -32,12 +31,21 @@ def load_app_settings() -> AppSettings:
             settings.conflict_policy = ConflictPolicy.RENAME
         settings.worker_threads = max(1, min(8, int(data.get("worker_threads", 4))))
         settings.thumbnail_cache_size = max(32, min(512, int(data.get("thumbnail_cache_size", 160))))
-        settings.preserve_mrc_layers = bool(data.get("preserve_mrc_layers", True))
-        settings.use_jpeg2000 = bool(data.get("use_jpeg2000", True))
-        settings.jbig2_symbol_mode = bool(data.get("jbig2_symbol_mode", True))
         settings.active_profile_id = str(data.get("active_profile_id", "default") or "default")
         raw_active = data.get("active_profile_data")
-        settings.active_profile_data = raw_active if isinstance(raw_active, dict) else None
+        if isinstance(raw_active, dict):
+            # Migrate legacy top-level compression keys into active_profile_data if missing
+            if "use_jpeg2000" not in raw_active and "use_jpeg2000" in data:
+                raw_active["use_jpeg2000"] = bool(data["use_jpeg2000"])
+            if "jbig2_symbol_mode" not in raw_active and "jbig2_symbol_mode" in data:
+                raw_active["jbig2_symbol_mode"] = bool(data["jbig2_symbol_mode"])
+            if "jbig2_path" not in raw_active and "jbig2_path" in data:
+                raw_active["jbig2_path"] = str(data["jbig2_path"])
+            if "mrc_mode" not in raw_active and "preserve_mrc_layers" in data:
+                raw_active["mrc_mode"] = "preserve" if bool(data["preserve_mrc_layers"]) else "flatten"
+            settings.active_profile_data = raw_active
+        else:
+            settings.active_profile_data = None
         raw_customs = data.get("custom_profiles")
         settings.custom_profiles = (
             [p for p in raw_customs if isinstance(p, dict)]

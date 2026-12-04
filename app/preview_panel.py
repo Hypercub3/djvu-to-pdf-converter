@@ -10,11 +10,12 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QImage,
-     QMouseEvent,
+    QMouseEvent,
     QPainter,
     QPen,
     QPixmap,
     QResizeEvent,
+    QShowEvent,
     QTextCharFormat,
     QTextCursor,
 )
@@ -57,6 +58,10 @@ class VirtualThumbnailGrid(QAbstractScrollArea):
     on background worker threads and caches QPixmaps in an LRU cache.
     """
 
+    DEFAULT_EMPTY_MESSAGE = (
+        "Select a DjVu file in the queue to preview its pages, bookmarks, and searchable text."
+    )
+
     page_clicked = Signal(int)         # 1-based page number
     page_double_clicked = Signal(int)  # 1-based page number
 
@@ -64,6 +69,7 @@ class VirtualThumbnailGrid(QAbstractScrollArea):
         super().__init__(parent)
         self._page_count: int = 0
         self._selected_page: int = 1
+        self._empty_message: str = self.DEFAULT_EMPTY_MESSAGE
         self._cols: int = 4
         self._pad_x: int = 12
         self._pad_y: int = 12
@@ -83,9 +89,15 @@ class VirtualThumbnailGrid(QAbstractScrollArea):
         self.viewport().update()
         self.scroll_changed.emit()
 
-    def set_document(self, page_count: int, initial_page: int = 1) -> None:
+    def set_document(
+        self,
+        page_count: int,
+        initial_page: int = 1,
+        empty_message: str | None = None,
+    ) -> None:
         self._page_count = max(0, page_count)
         self._selected_page = max(1, min(max(1, page_count), initial_page))
+        self._empty_message = empty_message if empty_message is not None else self.DEFAULT_EMPTY_MESSAGE
         self._pixmaps.clear()
         self._update_scrollbars()
         self.verticalScrollBar().setValue(0)
@@ -128,6 +140,11 @@ class VirtualThumbnailGrid(QAbstractScrollArea):
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
+        self._update_scrollbars()
+        self.scroll_changed.emit()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
         self._update_scrollbars()
         self.scroll_changed.emit()
 
@@ -220,7 +237,7 @@ class VirtualThumbnailGrid(QAbstractScrollArea):
             painter.drawText(
                 self.viewport().rect().adjusted(20, 20, -20, -20),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                "Select a DjVu file in the queue to preview its pages, bookmarks, and searchable text.",
+                self._empty_message,
             )
             painter.end()
             return
@@ -308,6 +325,8 @@ class PreviewPanel(QFrame):
         self._pool.setMaxThreadCount(3)
 
         self._current_item: Optional[QueueItem] = None
+        self._loaded_item_id: Optional[str] = None
+        self._loaded_info: Optional[DjVuFileInfo] = None
         self._current_options: Optional[ConversionOptions] = None
         self._current_page: int = 1
         self._token: int = 0
@@ -551,15 +570,12 @@ class PreviewPanel(QFrame):
 
     def set_queue_item(self, item: Optional[QueueItem], options: ConversionOptions) -> None:
         """Display a selected QueueItem (or clear when None)."""
-        same_file = (
-            self._current_item is not None
-            and item is not None
-            and self._current_item.id == item.id
-            and self._current_item.info is item.info
-        )
         self._current_item = item
+        self._current_options = options
 
         if item is None:
+            self._loaded_item_id = None
+            self._loaded_info = None
             self._cancel_pending()
             self.lbl_filename.setText("No file selected")
             self.lbl_filename.setToolTip("")
@@ -568,10 +584,15 @@ class PreviewPanel(QFrame):
             self.btn_tab_bookmarks.setText("Bookmarks (0)")
             self.btn_tab_text.setText("Text")
             self.grid_view.set_document(0)
+            self.lbl_single_image.setPixmap(QPixmap())
+            self.lbl_single_image.setText("No page to display.")
+            self.lbl_output_preview_bar.setText("")
             self.tree_bookmarks.clear()
+            self.lbl_bm_empty.setText("No embedded bookmarks found in this DjVu file.")
             self.bm_stack.setCurrentIndex(1)
             self.edit_page_text.clear()
-            self.lbl_text_badge.setText("No file selected")
+            self.edit_page_text.setPlaceholderText("No searchable text on this page.")
+            self._set_neutral_text_badge("No file selected")
             self._current_page = 1
             self._update_nav_controls()
             return
@@ -581,20 +602,51 @@ class PreviewPanel(QFrame):
 
         info = item.info
         if info is None:
+            self._loaded_item_id = None
+            self._loaded_info = None
+            self._cancel_pending()
+            self._current_page = 1
             self.lbl_meta.setText("Inspecting DjVu structure...")
             self.btn_tab_pages.setText("Pages (…)")
             self.btn_tab_bookmarks.setText("Bookmarks (…)")
-            self.grid_view.set_document(0)
+            self.grid_view.set_document(0, empty_message="Inspecting DjVu structure...")
+            self.lbl_single_image.setPixmap(QPixmap())
+            self.lbl_single_image.setText("Inspecting DjVu structure...")
+            self.lbl_output_preview_bar.setText("")
+            self.tree_bookmarks.clear()
+            self.lbl_bm_empty.setText("Inspecting DjVu structure...")
+            self.bm_stack.setCurrentIndex(1)
+            self.edit_page_text.clear()
+            self.edit_page_text.setPlaceholderText("Inspecting DjVu structure...")
+            self._set_neutral_text_badge("Inspecting...")
             self._update_nav_controls()
             return
 
+        already_loaded = (
+            self._loaded_item_id == item.id
+            and self._loaded_info is info
+        )
+        self._loaded_item_id = item.id
+        self._loaded_info = info
+
         self.refresh_metadata_only(options)
 
-        if not same_file:
+        if not already_loaded:
             self._cancel_pending()
             self._current_page = 1
-            self.grid_view.set_document(info.page_count, initial_page=1)
+            empty_msg = (
+                f"Unable to preview pages: {info.inspect_error}"
+                if info.inspect_error
+                else "This DjVu file contains no pages."
+            )
+            self.grid_view.set_document(info.page_count, initial_page=1, empty_message=empty_msg)
+            self.lbl_bm_empty.setText(
+                f"Unable to read bookmarks: {info.inspect_error}"
+                if info.inspect_error
+                else "No embedded bookmarks found in this DjVu file."
+            )
             self._populate_bookmarks(info)
+            self.edit_page_text.clear()
             self._update_text_badge(info)
             self._update_nav_controls()
             self._refresh_current_page_visual()
@@ -684,6 +736,13 @@ class PreviewPanel(QFrame):
         for i in range(self.tree_bookmarks.topLevelItemCount()):
             match_item(self.tree_bookmarks.topLevelItem(i))
 
+    def _set_neutral_text_badge(self, text: str) -> None:
+        self.lbl_text_badge.setText(text)
+        self.lbl_text_badge.setStyleSheet(
+            "font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 9px; "
+            "background: #F1F5F9; color: #475569;"
+        )
+
     def _update_text_badge(self, info: DjVuFileInfo) -> None:
         if info.has_searchable_text:
             self.lbl_text_badge.setText(
@@ -694,11 +753,7 @@ class PreviewPanel(QFrame):
                 "background: #DCFCE7; color: #15803D;"
             )
         else:
-            self.lbl_text_badge.setText("No embedded searchable text in source")
-            self.lbl_text_badge.setStyleSheet(
-                "font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 9px; "
-                "background: #F1F5F9; color: #475569;"
-            )
+            self._set_neutral_text_badge("No embedded searchable text in source")
 
     def _on_grid_page_clicked(self, page_num: int) -> None:
         self._current_page = page_num

@@ -57,6 +57,7 @@ from .models import (
     ConversionOptions,
     ConversionResult,
     DjVuFileInfo,
+    MrcMode,
     OutputFormat,
     OutputProfile,
     PreservedState,
@@ -67,6 +68,7 @@ from .models import (
     format_bytes,
     format_duration,
 )
+from .pdf_compression import find_jbig2_exe
 from .preview_panel import PreviewPanel
 from .profiles import DEFAULT_PROFILE_ID, ProfileManager
 from .settings_panel import SettingsPanel
@@ -103,13 +105,13 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
 
         self.settings: AppSettings = load_app_settings()
-        self.engine = DjVuEngine(self.settings.djvulibre_dir, self.settings.jbig2_path)
         self.profile_manager = ProfileManager(self.settings.custom_profiles)
         if self.settings.active_profile_data:
             self.active_profile: OutputProfile = OutputProfile.from_dict(self.settings.active_profile_data)
         else:
             found = self.profile_manager.get_by_id(self.settings.active_profile_id)
             self.active_profile = found if found is not None else self.profile_manager.get_default_profile()
+        self.engine = DjVuEngine(self.settings.djvulibre_dir, self.active_profile.jbig2_path)
         self._syncing_profile_ui: bool = False
 
         self.items: List[QueueItem] = []
@@ -769,6 +771,7 @@ class MainWindow(QMainWindow):
         if prof is None:
             return
         self.active_profile = prof.clone()
+        self.engine.set_jbig2_path(self.active_profile.jbig2_path)
         self._apply_active_profile_to_main_controls()
         self._persist_profile_state()
         self._on_options_changed()
@@ -777,6 +780,7 @@ class MainWindow(QMainWindow):
         if self._batch_worker is not None:
             return
         self.active_profile = self.profile_manager.get_default_profile()
+        self.engine.set_jbig2_path(self.active_profile.jbig2_path)
         self._populate_quick_profile_combo(select_id=DEFAULT_PROFILE_ID)
         self._apply_active_profile_to_main_controls()
         self._persist_profile_state()
@@ -790,11 +794,13 @@ class MainWindow(QMainWindow):
             current_profile=self.active_profile,
             parent=self,
             jbig2_available=self.engine.is_jbig2_available(),
+            djvulibre_dir=self.engine.djvulibre_dir,
         )
         accepted = dlg.exec() == QDialog.DialogCode.Accepted
         # Always persist any custom profile additions/deletions made in the dialog
         if accepted:
             self.active_profile = dlg.result_profile
+            self.engine.set_jbig2_path(self.active_profile.jbig2_path)
         self._populate_quick_profile_combo(select_id=self.active_profile.id)
         self._apply_active_profile_to_main_controls()
         self._persist_profile_state()
@@ -823,6 +829,7 @@ class MainWindow(QMainWindow):
         prof: OutputProfile,
         source_root: Optional[Path] = None,
     ) -> ConversionOptions:
+        has_jb2 = find_jbig2_exe(prof.jbig2_path, extra_dirs=(self.engine.djvulibre_dir,)) is not None
         return ConversionOptions(
             preserve_bookmarks=prof.preserve_bookmarks,
             preserve_text=prof.preserve_text,
@@ -831,11 +838,11 @@ class MainWindow(QMainWindow):
             save_alongside_source=self.settings.save_alongside_source,
             conflict_policy=self.settings.conflict_policy,
             worker_threads=self.settings.worker_threads,
-            jbig2_path=self.settings.jbig2_path,
-            jbig2_symbol_mode=self.settings.jbig2_symbol_mode,
-            use_jpeg2000=self.settings.use_jpeg2000,
-            preserve_mrc_layers=self.settings.preserve_mrc_layers,
-            has_jbig2_available=self.engine.is_jbig2_available(),
+            jbig2_path=prof.jbig2_path,
+            jbig2_symbol_mode=prof.jbig2_symbol_mode,
+            use_jpeg2000=prof.use_jpeg2000,
+            preserve_mrc_layers=(prof.mrc_mode == MrcMode.PRESERVE),
+            has_jbig2_available=has_jb2,
             profile=prof.clone(),
             source_root=source_root,
         )
@@ -1019,6 +1026,7 @@ class MainWindow(QMainWindow):
             parent=self,
             per_file_name=item.filename,
             jbig2_available=self.engine.is_jbig2_available(),
+            djvulibre_dir=self.engine.djvulibre_dir,
         )
         accepted = dlg.exec() == QDialog.DialogCode.Accepted
         self._populate_quick_profile_combo(select_id=self.active_profile.id)

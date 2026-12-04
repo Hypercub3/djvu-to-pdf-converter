@@ -300,10 +300,13 @@ class OutputProfile:
     custom_mask_dpi: int = 0          # 0 = use preset / native
     custom_bg_dpi: int = 0            # 0 = use preset / native
     continuous_codec: ContinuousCodec = ContinuousCodec.AUTO
+    use_jpeg2000: bool = True         # Allow JPEG 2000 (JPXDecode) when smaller than JPEG
     jpeg_quality: int = 0             # 0 = use preset; else 30..96
     jpeg_subsampling: str = "auto"    # "auto", "4:2:0", "4:4:4"
     jpx_rate: float = 0.0             # 0.0 = use preset; else 10.0..200.0
     bitonal_codec: BitonalCodec = BitonalCodec.AUTO
+    jbig2_symbol_mode: bool = True    # Multi-page JBIG2 shared symbol dictionaries (Match source stays lossless)
+    jbig2_path: str = ""              # Optional jbig2enc binary path (auto-detected if blank)
     jbig2_threshold: float = 0.90     # 0.70..0.98
     target_max_mb: float = 0.0        # 0.0 = disabled
 
@@ -463,8 +466,12 @@ class OutputProfile:
 
         if self.continuous_codec != ContinuousCodec.AUTO:
             tags.append(self.continuous_codec.value.upper())
+        elif not self.use_jpeg2000:
+            tags.append("No JPX")
         if self.bitonal_codec != BitonalCodec.AUTO:
             tags.append(self.bitonal_codec.value.upper().replace("_", " "))
+        elif not self.jbig2_symbol_mode:
+            tags.append("JBIG2 Lossless")
         if self.jpeg_quality > 0:
             tags.append(f"Q={self.jpeg_quality}")
         if self.paper_whitening in ("subtle", "strong"):
@@ -754,15 +761,11 @@ class QueueItem:
 @dataclass
 class AppSettings:
     djvulibre_dir: str = ""
-    jbig2_path: str = ""
     default_output_folder: str = ""
     save_alongside_source: bool = False
     conflict_policy: ConflictPolicy = ConflictPolicy.RENAME
     worker_threads: int = 4
     thumbnail_cache_size: int = 160
-    preserve_mrc_layers: bool = True
-    use_jpeg2000: bool = True
-    jbig2_symbol_mode: bool = True
     active_profile_id: str = "default"
     active_profile_data: Optional[Dict[str, Any]] = None
     custom_profiles: List[Dict[str, Any]] = field(default_factory=list)

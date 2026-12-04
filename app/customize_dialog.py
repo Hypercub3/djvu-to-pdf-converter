@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -46,7 +47,7 @@ from .models import (
     SplitMode,
     SpreadSplitMode,
 )
-from .pdf_compression import find_qpdf_exe
+from .pdf_compression import find_jbig2_exe, find_qpdf_exe, get_jbig2_version
 from .profiles import DEFAULT_PROFILE_ID, ProfileManager
 
 
@@ -98,12 +99,14 @@ class OutputCustomizationDialog(QDialog):
         parent: QWidget | None = None,
         per_file_name: Optional[str] = None,
         jbig2_available: bool = False,
+        djvulibre_dir: Optional[Path] = None,
     ) -> None:
         super().__init__(parent)
         self.profile_manager = profile_manager
         self._working_profile = current_profile.clone()
         self._per_file_name = per_file_name
         self._jbig2_available = jbig2_available
+        self._djvulibre_dir = djvulibre_dir
         self._loading_widgets = False
 
         if per_file_name:
@@ -460,18 +463,74 @@ class OutputCustomizationDialog(QDialog):
         self.spn_jbig2_thr.setDecimals(2)
         self.spn_jbig2_thr.valueChanged.connect(self._on_any_widget_changed)
         jb_row.addWidget(self.spn_jbig2_thr)
-        jb_hint = (
-            "jbig2enc detected — higher threshold (0.90–0.95) is safer against glyph substitution."
-            if self._jbig2_available
-            else "jbig2enc not installed (falls back to lossless CCITT Group 4)."
-        )
-        lbl_jb_hint = QLabel(jb_hint)
-        lbl_jb_hint.setObjectName("SubtleText")
-        jb_row.addWidget(lbl_jb_hint, 1)
+        self.lbl_jb_hint = QLabel("")
+        self.lbl_jb_hint.setObjectName("SubtleText")
+        jb_row.addWidget(self.lbl_jb_hint, 1)
         form2.addRow("JBIG2 Similarity:", jb_row)
 
         c2_lay.addLayout(form2)
         lay.addWidget(c2)
+
+        # Card: PDF Compression & Optional JBIG2 Encoder (moved from Settings tab into Profiles)
+        c_adv, c_adv_lay = _make_section_card(
+            "PDF Compression & Optional JBIG2 Encoder",
+            "Advanced compression preserves DjVu's 3-layer Mixed Raster Content (sharp 1-bit text masks "
+            "over compact backgrounds), uses JPEG 2000 (JPXDecode) when smaller than JPEG, and optionally "
+            "applies jbig2enc symbol dictionaries across bitonal pages.",
+        )
+
+        self.chk_preserve_mrc = QCheckBox(
+            "Reconstruct 3-layer MRC pages in PDF (sharp 1-bit text mask + downsampled background)"
+        )
+        self.chk_preserve_mrc.toggled.connect(self._on_preserve_mrc_toggled)
+        c_adv_lay.addWidget(self.chk_preserve_mrc)
+
+        self.chk_use_jpx = QCheckBox(
+            "Allow JPEG 2000 (JPXDecode) for wavelet/continuous-tone layers when smaller than JPEG"
+        )
+        self.chk_use_jpx.toggled.connect(self._on_any_widget_changed)
+        c_adv_lay.addWidget(self.chk_use_jpx)
+
+        self.chk_jbig2_symbols = QCheckBox(
+            "Use multi-page JBIG2 shared symbol dictionaries when jbig2enc is available (Match source stays lossless)"
+        )
+        self.chk_jbig2_symbols.toggled.connect(self._on_any_widget_changed)
+        c_adv_lay.addWidget(self.chk_jbig2_symbols)
+
+        jb2_row = QHBoxLayout()
+        jb2_row.setSpacing(8)
+        lbl_jb2 = QLabel("jbig2enc Binary:")
+        lbl_jb2.setFixedWidth(115)
+        jb2_row.addWidget(lbl_jb2)
+
+        self.txt_jbig2_path = QLineEdit()
+        self.txt_jbig2_path.setPlaceholderText("Optional — auto-detect jbig2.exe from PATH or tools/ folder...")
+        self.txt_jbig2_path.textChanged.connect(self._on_jbig2_path_changed)
+        jb2_row.addWidget(self.txt_jbig2_path, 1)
+
+        btn_browse_jb2 = QPushButton("Browse...")
+        btn_browse_jb2.setObjectName("SecondaryButton")
+        btn_browse_jb2.clicked.connect(self._browse_jbig2_exe)
+        jb2_row.addWidget(btn_browse_jb2)
+
+        btn_detect_jb2 = QPushButton("Auto-Detect")
+        btn_detect_jb2.setObjectName("SecondaryButton")
+        btn_detect_jb2.clicked.connect(self._autodetect_jbig2)
+        jb2_row.addWidget(btn_detect_jb2)
+        c_adv_lay.addLayout(jb2_row)
+
+        jb2_st_row = QHBoxLayout()
+        jb2_st_row.setSpacing(10)
+        lbl_jb2_st = QLabel("JBIG2 Status:")
+        lbl_jb2_st.setFixedWidth(115)
+        jb2_st_row.addWidget(lbl_jb2_st)
+
+        self.lbl_jbig2_badge = QLabel("Checking...")
+        jb2_st_row.addWidget(self.lbl_jbig2_badge)
+        jb2_st_row.addStretch(1)
+        c_adv_lay.addLayout(jb2_st_row)
+
+        lay.addWidget(c_adv)
 
         c3, c3_lay = _make_section_card(
             "Target File Size Auto-Tuning",
@@ -1033,6 +1092,64 @@ class OutputCustomizationDialog(QDialog):
         else:
             self.txt_name_template.setText(f"{cur}{token}")
 
+    def _on_preserve_mrc_toggled(self, checked: bool) -> None:
+        if self._loading_widgets:
+            return
+        self._loading_widgets = True
+        try:
+            target = MrcMode.PRESERVE.value if checked else MrcMode.FLATTEN.value
+            _set_combo_by_data(self.cmb_mrc_mode, target)
+        finally:
+            self._loading_widgets = False
+        self._on_any_widget_changed()
+
+    def _on_jbig2_path_changed(self, _text: str) -> None:
+        if self._loading_widgets:
+            return
+        self._refresh_jbig2_badge(self.txt_jbig2_path.text())
+        self._on_any_widget_changed()
+
+    def _browse_jbig2_exe(self) -> None:
+        exe_filter = "JBIG2 Encoder (jbig2.exe);;Executables (*.exe);;All Files (*.*)" if os.name == "nt" else "All Files (*)"
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select jbig2enc Executable (jbig2.exe)",
+            self.txt_jbig2_path.text() or r"C:\Program Files",
+            exe_filter,
+        )
+        if chosen:
+            self.txt_jbig2_path.setText(chosen)
+
+    def _autodetect_jbig2(self) -> None:
+        detected = find_jbig2_exe("", extra_dirs=(self._djvulibre_dir,))
+        if detected:
+            self.txt_jbig2_path.setText(str(detected))
+        else:
+            self._refresh_jbig2_badge(self.txt_jbig2_path.text())
+
+    def _refresh_jbig2_badge(self, preferred_jb2: str) -> None:
+        resolved = find_jbig2_exe(preferred_jb2.strip(), extra_dirs=(self._djvulibre_dir,))
+        self._jbig2_available = resolved is not None
+        if resolved:
+            ver = get_jbig2_version(resolved)
+            self.lbl_jbig2_badge.setText(f"Ready — {ver} ({resolved})")
+            self.lbl_jbig2_badge.setStyleSheet(
+                "font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 10px; "
+                "background: #DCFCE7; color: #15803D;"
+            )
+            self.lbl_jb_hint.setText(
+                "jbig2enc detected — higher threshold (0.90–0.95) is safer against glyph substitution."
+            )
+        else:
+            self.lbl_jbig2_badge.setText(
+                "Optional — Not detected (using built-in lossless CCITT Group 4)"
+            )
+            self.lbl_jbig2_badge.setStyleSheet(
+                "font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 10px; "
+                "background: #F1F5F9; color: #475569;"
+            )
+            self.lbl_jb_hint.setText("jbig2enc not installed (falls back to lossless CCITT Group 4).")
+
     # ------------------------------------------------------------------
     # Data <-> Widget Synchronization
     # ------------------------------------------------------------------
@@ -1062,6 +1179,10 @@ class OutputCustomizationDialog(QDialog):
             self.spn_jpx_rate.setValue(max(0.0, min(200.0, p.jpx_rate)))
             _set_combo_by_data(self.cmb_bitonal_codec, p.bitonal_codec.value)
             self.spn_jbig2_thr.setValue(max(0.70, min(0.98, p.jbig2_threshold)))
+            self.chk_preserve_mrc.setChecked(p.mrc_mode == MrcMode.PRESERVE)
+            self.chk_use_jpx.setChecked(p.use_jpeg2000)
+            self.chk_jbig2_symbols.setChecked(p.jbig2_symbol_mode)
+            self.txt_jbig2_path.setText(p.jbig2_path)
             self.spn_target_mb.setValue(max(0.0, min(2000.0, p.target_max_mb)))
 
             # Tab 3: Page Layout & Split
@@ -1109,6 +1230,7 @@ class OutputCustomizationDialog(QDialog):
         finally:
             self._loading_widgets = False
 
+        self._refresh_jbig2_badge(p.jbig2_path)
         self._update_profile_buttons()
         self._update_summary_and_states()
 
@@ -1129,10 +1251,13 @@ class OutputCustomizationDialog(QDialog):
         p.custom_mask_dpi = self.spn_mask_dpi.value()
         p.custom_bg_dpi = self.spn_bg_dpi.value()
         p.continuous_codec = ContinuousCodec(self.cmb_cont_codec.currentData())
+        p.use_jpeg2000 = self.chk_use_jpx.isChecked()
         p.jpeg_quality = self.spn_jpeg_q.value()
         p.jpeg_subsampling = str(self.cmb_subsample.currentData())
         p.jpx_rate = float(self.spn_jpx_rate.value())
         p.bitonal_codec = BitonalCodec(self.cmb_bitonal_codec.currentData())
+        p.jbig2_symbol_mode = self.chk_jbig2_symbols.isChecked()
+        p.jbig2_path = self.txt_jbig2_path.text().strip()
         p.jbig2_threshold = float(self.spn_jbig2_thr.value())
         p.target_max_mb = float(self.spn_target_mb.value())
 
@@ -1214,8 +1339,25 @@ class OutputCustomizationDialog(QDialog):
         is_pdf = p.output_format == OutputFormat.PDF
         is_pdfa = p.pdf_compatibility == PdfCompatibility.PDFA_2B
         is_legacy = p.pdf_compatibility == PdfCompatibility.LEGACY_1_4
-        self.spn_jbig2_thr.setEnabled(
+
+        # Sync the 3-layer MRC checkbox with cmb_mrc_mode without looping
+        self._loading_widgets = True
+        try:
+            self.chk_preserve_mrc.setChecked(p.mrc_mode == MrcMode.PRESERVE)
+        finally:
+            self._loading_widgets = False
+        self.chk_preserve_mrc.setEnabled(is_pdf)
+        self.chk_use_jpx.setEnabled(
+            is_pdf and (not is_legacy) and p.continuous_codec in (ContinuousCodec.AUTO, ContinuousCodec.JPEG2000)
+        )
+        self.chk_jbig2_symbols.setEnabled(
             is_pdf and (not is_legacy) and p.bitonal_codec in (BitonalCodec.AUTO, BitonalCodec.JBIG2_LOSSY)
+        )
+        self.spn_jbig2_thr.setEnabled(
+            is_pdf
+            and (not is_legacy)
+            and p.bitonal_codec in (BitonalCodec.AUTO, BitonalCodec.JBIG2_LOSSY)
+            and (p.bitonal_codec == BitonalCodec.JBIG2_LOSSY or p.jbig2_symbol_mode)
         )
 
         meta_enabled = is_pdf and not p.strip_metadata
