@@ -281,7 +281,7 @@ QPushButton.SubTabBtn[active="true"] {
 }
 
 /* Inputs & ComboBoxes */
-QLineEdit, QSpinBox, QComboBox {
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background-color: #FFFFFF;
     color: #0F172A;
     border: 1px solid #CBD5E1;
@@ -290,8 +290,13 @@ QLineEdit, QSpinBox, QComboBox {
     font-size: 13px;
 }
 
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
     border: 1px solid #1967D2;
+}
+
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {
+    background-color: #F1F5F9;
+    color: #94A3B8;
 }
 
 QComboBox::drop-down {

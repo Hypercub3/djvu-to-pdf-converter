@@ -1,4 +1,4 @@
-"""Local JSON persistence for user application preferences."""
+"""Local JSON persistence for user application preferences and custom output profiles."""
 
 from __future__ import annotations
 
@@ -35,6 +35,15 @@ def load_app_settings() -> AppSettings:
         settings.preserve_mrc_layers = bool(data.get("preserve_mrc_layers", True))
         settings.use_jpeg2000 = bool(data.get("use_jpeg2000", True))
         settings.jbig2_symbol_mode = bool(data.get("jbig2_symbol_mode", True))
+        settings.active_profile_id = str(data.get("active_profile_id", "default") or "default")
+        raw_active = data.get("active_profile_data")
+        settings.active_profile_data = raw_active if isinstance(raw_active, dict) else None
+        raw_customs = data.get("custom_profiles")
+        settings.custom_profiles = (
+            [p for p in raw_customs if isinstance(p, dict)]
+            if isinstance(raw_customs, list)
+            else []
+        )
     except Exception:
         pass
     return settings

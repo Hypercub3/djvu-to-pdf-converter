@@ -15,10 +15,13 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QCheckBox,
+    QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -35,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .customize_dialog import OutputCustomizationDialog
 from .delegates import (
     ROLE_CHECKED,
     ROLE_IS_RESULTS_TABLE,
@@ -53,6 +57,8 @@ from .models import (
     ConversionOptions,
     ConversionResult,
     DjVuFileInfo,
+    OutputFormat,
+    OutputProfile,
     PreservedState,
     QualityPreset,
     QueueItem,
@@ -62,6 +68,7 @@ from .models import (
     format_duration,
 )
 from .preview_panel import PreviewPanel
+from .profiles import DEFAULT_PROFILE_ID, ProfileManager
 from .settings_panel import SettingsPanel
 from .settings_store import load_app_settings, save_app_settings
 from .workers import BatchConversionWorker, FileInspectorWorker
@@ -97,6 +104,13 @@ class MainWindow(QMainWindow):
 
         self.settings: AppSettings = load_app_settings()
         self.engine = DjVuEngine(self.settings.djvulibre_dir, self.settings.jbig2_path)
+        self.profile_manager = ProfileManager(self.settings.custom_profiles)
+        if self.settings.active_profile_data:
+            self.active_profile: OutputProfile = OutputProfile.from_dict(self.settings.active_profile_data)
+        else:
+            found = self.profile_manager.get_by_id(self.settings.active_profile_id)
+            self.active_profile = found if found is not None else self.profile_manager.get_default_profile()
+        self._syncing_profile_ui: bool = False
 
         self.items: List[QueueItem] = []
         self._item_by_id: Dict[str, QueueItem] = {}
@@ -117,6 +131,8 @@ class MainWindow(QMainWindow):
         self._anim_timer.timeout.connect(self._tick_spinner)
 
         self._build_ui()
+        self._populate_quick_profile_combo(select_id=self.active_profile.id)
+        self._apply_active_profile_to_main_controls()
         self._refresh_engine_warning()
         self._refresh_all_summaries()
 
@@ -301,6 +317,8 @@ class MainWindow(QMainWindow):
         self.tbl_queue.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tbl_queue.setShowGrid(False)
         self.tbl_queue.setAlternatingRowColors(False)
+        self.tbl_queue.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tbl_queue.customContextMenuRequested.connect(self._show_queue_context_menu)
 
         self.chk_delegate = CheckboxCellDelegate(self.tbl_queue)
         self.chk_delegate.toggled.connect(self._on_row_checkbox_toggled)
@@ -335,12 +353,57 @@ class MainWindow(QMainWindow):
         card = QFrame()
         card.setObjectName("CardFrame")
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(8)
 
+        # Header + Bulk Profile Selector Bar
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(8)
         lbl_title = QLabel("Conversion Options")
         lbl_title.setObjectName("CardTitle")
-        lay.addWidget(lbl_title)
+        hdr_row.addWidget(lbl_title)
+
+        hdr_row.addStretch(1)
+
+        lbl_prof = QLabel("Profile:")
+        lbl_prof.setStyleSheet("font-weight: 600; color: #334155; font-size: 12px;")
+        hdr_row.addWidget(lbl_prof)
+
+        self.cmb_quick_profile = QComboBox()
+        self.cmb_quick_profile.setMinimumWidth(215)
+        self.cmb_quick_profile.setToolTip(
+            "Switch all output format, color/B&W, compression, layout, and PDF settings in bulk"
+        )
+        self.cmb_quick_profile.currentIndexChanged.connect(self._on_quick_profile_changed)
+        hdr_row.addWidget(self.cmb_quick_profile)
+
+        self.btn_customize_output = QPushButton("Customize...")
+        self.btn_customize_output.setObjectName("SecondaryButton")
+        self.btn_customize_output.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_customize_output.setToolTip(
+            "Customize color/B&W, compression codecs, page size, cropping, PDF/A, security, formats, and saved profiles"
+        )
+        self.btn_customize_output.clicked.connect(self._open_customize_dialog)
+        hdr_row.addWidget(self.btn_customize_output)
+
+        self.btn_reset_default_profile = QPushButton("Reset Default")
+        self.btn_reset_default_profile.setObjectName("IconNavButton")
+        self.btn_reset_default_profile.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset_default_profile.setToolTip("Restore all conversion settings to the Default profile")
+        self.btn_reset_default_profile.clicked.connect(self._restore_default_profile)
+        hdr_row.addWidget(self.btn_reset_default_profile)
+
+        lay.addLayout(hdr_row)
+
+        # Active Customizations Summary Strip (shown when non-default customizations are active)
+        self.lbl_active_custom_tags = QLabel("")
+        self.lbl_active_custom_tags.setStyleSheet(
+            "font-size: 11px; font-weight: 600; color: #1E40AF; background: #EFF6FF; "
+            "border: 1px solid #BFDBFE; border-radius: 5px; padding: 3px 9px;"
+        )
+        self.lbl_active_custom_tags.setWordWrap(True)
+        self.lbl_active_custom_tags.setVisible(False)
+        lay.addWidget(self.lbl_active_custom_tags)
 
         # 3-Column Options Layout: Preserve Checkboxes | Output Quality Radios | Fallback Callout
         cols = QHBoxLayout()
@@ -351,19 +414,19 @@ class MainWindow(QMainWindow):
         col_preserve.setSpacing(10)
         self.chk_preserve_bookmarks = QCheckBox("Preserve existing bookmarks (if available)")
         self.chk_preserve_bookmarks.setChecked(True)
-        self.chk_preserve_bookmarks.toggled.connect(self._on_options_changed)
+        self.chk_preserve_bookmarks.toggled.connect(self._on_main_control_changed)
         col_preserve.addWidget(self.chk_preserve_bookmarks)
 
         self.chk_preserve_text = QCheckBox("Preserve existing text / searchable content (if available)")
         self.chk_preserve_text.setChecked(True)
-        self.chk_preserve_text.toggled.connect(self._on_options_changed)
+        self.chk_preserve_text.toggled.connect(self._on_main_control_changed)
         col_preserve.addWidget(self.chk_preserve_text)
         col_preserve.addStretch(1)
         cols.addLayout(col_preserve, 4)
 
         # Col 2: Output Quality Radio Group
         col_quality = QVBoxLayout()
-        col_quality.setSpacing(4)
+        col_quality.setSpacing(3)
 
         q_hdr = QHBoxLayout()
         q_hdr.setSpacing(5)
@@ -380,7 +443,8 @@ class MainWindow(QMainWindow):
             "• Standard: Capped at 200 DPI (MRC + JPX/JPEG Q=74) for balanced size and visual clarity.\n"
             "• Compact: Capped at 130 DPI (MRC + paper whitening + G4/JBIG2) for compact sharing.\n"
             "• Ultra Compact: Aggressive MRC background scaling, adaptive 1-bit scan cleanup on text-only\n"
-            "  wavelet pages, paper whitening, and JBIG2/JPX compression for minimum archive size."
+            "  wavelet pages, paper whitening, and JBIG2/JPX compression for minimum archive size.\n"
+            "• Custom: Uses custom DPI, codec, color, or B&W parameters configured via Customize..."
         )
         q_hdr.addWidget(lbl_q_info)
         q_hdr.addStretch(1)
@@ -392,6 +456,7 @@ class MainWindow(QMainWindow):
         self.rad_standard = QRadioButton("Standard (balanced size and quality)")
         self.rad_compact = QRadioButton("Compact (smaller file)")
         self.rad_ultra_compact = QRadioButton("Ultra Compact (maximum compression)")
+        self.rad_custom = QRadioButton("Custom (configured via Profile / Customize...)")
 
         self.rad_match.setChecked(True)
         for idx, rad in enumerate([
@@ -400,11 +465,12 @@ class MainWindow(QMainWindow):
             self.rad_standard,
             self.rad_compact,
             self.rad_ultra_compact,
+            self.rad_custom,
         ]):
             self.quality_group.addButton(rad, idx)
             col_quality.addWidget(rad)
 
-        self.quality_group.idClicked.connect(self._on_options_changed)
+        self.quality_group.idClicked.connect(self._on_main_control_changed)
         cols.addLayout(col_quality, 4)
 
         # Col 3: Fallback Notification Callout Box (matches mockup)
@@ -607,6 +673,9 @@ class MainWindow(QMainWindow):
         self.btn_engine_alert.setVisible(not self.engine.is_available())
 
     def _on_settings_updated(self, new_settings: AppSettings) -> None:
+        new_settings.active_profile_id = self.active_profile.id
+        new_settings.active_profile_data = self.active_profile.to_dict()
+        new_settings.custom_profiles = self.profile_manager.to_custom_dicts()
         self.settings = new_settings
         save_app_settings(new_settings)
         self.preview_panel.set_cache_limit(new_settings.thumbnail_cache_size)
@@ -631,21 +700,133 @@ class MainWindow(QMainWindow):
                     self._start_inspection(item)
         self._on_options_changed()
 
-    # --- Current Options Builder ---
+    # --- Bulk Profiles, Customizations & Options Builder ---
 
-    def current_conversion_options(self) -> ConversionOptions:
+    def _persist_profile_state(self) -> None:
+        self.settings.active_profile_id = self.active_profile.id
+        self.settings.active_profile_data = self.active_profile.to_dict()
+        self.settings.custom_profiles = self.profile_manager.to_custom_dicts()
+        save_app_settings(self.settings)
+
+    def _populate_quick_profile_combo(self, select_id: Optional[str] = None) -> None:
+        self._syncing_profile_ui = True
+        try:
+            self.cmb_quick_profile.clear()
+            for p in self.profile_manager.builtin_profiles():
+                lbl = f"★ {p.name}" if p.id == DEFAULT_PROFILE_ID else p.name
+                self.cmb_quick_profile.addItem(lbl, p.id)
+            customs = self.profile_manager.custom_profiles()
+            if customs:
+                self.cmb_quick_profile.insertSeparator(self.cmb_quick_profile.count())
+                for p in customs:
+                    self.cmb_quick_profile.addItem(f"[Custom] {p.name}", p.id)
+            target_id = select_id or self.active_profile.id
+            idx = self.cmb_quick_profile.findData(target_id)
+            self.cmb_quick_profile.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self._syncing_profile_ui = False
+
+    def _apply_active_profile_to_main_controls(self) -> None:
+        self._syncing_profile_ui = True
+        try:
+            p = self.active_profile
+            self.chk_preserve_bookmarks.setChecked(p.preserve_bookmarks)
+            self.chk_preserve_text.setChecked(p.preserve_text)
+            q_to_id = {
+                QualityPreset.MATCH_SOURCE: 0,
+                QualityPreset.HIGH: 1,
+                QualityPreset.STANDARD: 2,
+                QualityPreset.COMPACT: 3,
+                QualityPreset.ULTRA_COMPACT: 4,
+                QualityPreset.CUSTOM: 5,
+            }
+            btn = self.quality_group.button(q_to_id.get(p.quality, 0))
+            if btn is not None:
+                btn.setChecked(True)
+        finally:
+            self._syncing_profile_ui = False
+        self._refresh_active_custom_tags()
+
+    def _refresh_active_custom_tags(self) -> None:
+        tags = self.active_profile.short_summary_tags()
+        base_prof = self.profile_manager.get_by_id(self.active_profile.id)
+        is_modified = base_prof is not None and not self.active_profile.matches_settings(base_prof)
+        if tags or is_modified:
+            prefix = f"Profile: {self.active_profile.name}{' (modified)' if is_modified else ''}"
+            detail = "  •  ".join(tags[:7]) if tags else f"{self.active_profile.quality.label}"
+            self.lbl_active_custom_tags.setText(f"{prefix}  —  {detail}")
+            self.lbl_active_custom_tags.setVisible(True)
+        else:
+            self.lbl_active_custom_tags.setVisible(False)
+
+    def _on_quick_profile_changed(self, _idx: int) -> None:
+        if self._syncing_profile_ui:
+            return
+        pid = self.cmb_quick_profile.currentData()
+        if not pid:
+            return
+        prof = self.profile_manager.get_by_id(str(pid))
+        if prof is None:
+            return
+        self.active_profile = prof.clone()
+        self._apply_active_profile_to_main_controls()
+        self._persist_profile_state()
+        self._on_options_changed()
+
+    def _restore_default_profile(self) -> None:
+        if self._batch_worker is not None:
+            return
+        self.active_profile = self.profile_manager.get_default_profile()
+        self._populate_quick_profile_combo(select_id=DEFAULT_PROFILE_ID)
+        self._apply_active_profile_to_main_controls()
+        self._persist_profile_state()
+        self._on_options_changed()
+
+    def _open_customize_dialog(self) -> None:
+        if self._batch_worker is not None:
+            return
+        dlg = OutputCustomizationDialog(
+            profile_manager=self.profile_manager,
+            current_profile=self.active_profile,
+            parent=self,
+            jbig2_available=self.engine.is_jbig2_available(),
+        )
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        # Always persist any custom profile additions/deletions made in the dialog
+        if accepted:
+            self.active_profile = dlg.result_profile
+        self._populate_quick_profile_combo(select_id=self.active_profile.id)
+        self._apply_active_profile_to_main_controls()
+        self._persist_profile_state()
+        self._on_options_changed()
+
+    def _on_main_control_changed(self, *_args) -> None:
+        if self._syncing_profile_ui:
+            return
         q_map = {
             0: QualityPreset.MATCH_SOURCE,
             1: QualityPreset.HIGH,
             2: QualityPreset.STANDARD,
             3: QualityPreset.COMPACT,
             4: QualityPreset.ULTRA_COMPACT,
+            5: QualityPreset.CUSTOM,
         }
-        q_preset = q_map.get(self.quality_group.checkedId(), QualityPreset.MATCH_SOURCE)
+        self.active_profile.preserve_bookmarks = self.chk_preserve_bookmarks.isChecked()
+        self.active_profile.preserve_text = self.chk_preserve_text.isChecked()
+        self.active_profile.quality = q_map.get(self.quality_group.checkedId(), QualityPreset.MATCH_SOURCE)
+        self._refresh_active_custom_tags()
+        self._persist_profile_state()
+        self._on_options_changed()
+
+    def _build_options_from_profile(
+        self,
+        prof: OutputProfile,
+        source_root: Optional[Path] = None,
+    ) -> ConversionOptions:
         return ConversionOptions(
-            preserve_bookmarks=self.chk_preserve_bookmarks.isChecked(),
-            preserve_text=self.chk_preserve_text.isChecked(),
-            quality=q_preset,
+            preserve_bookmarks=prof.preserve_bookmarks,
+            preserve_text=prof.preserve_text,
+            quality=prof.quality,
             output_folder=self.txt_output_folder.text().strip(),
             save_alongside_source=self.settings.save_alongside_source,
             conflict_policy=self.settings.conflict_policy,
@@ -655,9 +836,18 @@ class MainWindow(QMainWindow):
             use_jpeg2000=self.settings.use_jpeg2000,
             preserve_mrc_layers=self.settings.preserve_mrc_layers,
             has_jbig2_available=self.engine.is_jbig2_available(),
+            profile=prof.clone(),
+            source_root=source_root,
         )
 
-    # --- File Queue Management & Drag-and-Drop ---
+    def current_conversion_options(self) -> ConversionOptions:
+        return self._build_options_from_profile(self.active_profile)
+
+    def options_for_item(self, item: QueueItem) -> ConversionOptions:
+        prof = item.profile_override if item.profile_override is not None else self.active_profile
+        return self._build_options_from_profile(prof, source_root=item.source_root)
+
+    # --- File Queue Management, Drag-and-Drop & Per-File Overrides ---
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
@@ -666,16 +856,19 @@ class MainWindow(QMainWindow):
             super().dragEnterEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
-        paths: List[Path] = []
+        added_any = False
         for url in event.mimeData().urls():
             if url.isLocalFile():
                 p = Path(url.toLocalFile())
                 if p.is_dir():
-                    paths.extend(self._scan_folder_for_djvu(p))
+                    found = self._scan_folder_for_djvu(p)
+                    if found:
+                        self.add_djvu_paths(found, source_root=p)
+                        added_any = True
                 elif p.is_file() and p.suffix.lower() in (".djvu", ".djv"):
-                    paths.append(p)
-        if paths:
-            self.add_djvu_paths(paths)
+                    self.add_djvu_paths([p])
+                    added_any = True
+        if added_any:
             event.acceptProposedAction()
 
     @staticmethod
@@ -704,7 +897,8 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "Select Folder Containing DjVu Files", "")
         if not folder:
             return
-        found = self._scan_folder_for_djvu(Path(folder))
+        folder_p = Path(folder)
+        found = self._scan_folder_for_djvu(folder_p)
         if not found:
             QMessageBox.information(
                 self,
@@ -712,9 +906,9 @@ class MainWindow(QMainWindow):
                 f"No .djvu or .djv files were found inside:\n{folder}",
             )
             return
-        self.add_djvu_paths(found)
+        self.add_djvu_paths(found, source_root=folder_p)
 
-    def add_djvu_paths(self, paths: List[Path]) -> None:
+    def add_djvu_paths(self, paths: List[Path], source_root: Optional[Path] = None) -> None:
         existing_norm = {os.path.normcase(str(it.source_path.resolve())) for it in self.items}
         added_any = False
 
@@ -735,6 +929,7 @@ class MainWindow(QMainWindow):
                 checked=True,
                 status=QueueStatus.INSPECTING,
                 progress=0,
+                source_root=source_root,
             )
             self.items.append(item)
             self._item_by_id[item_id] = item
@@ -749,6 +944,115 @@ class MainWindow(QMainWindow):
                 self.tbl_queue.selectRow(0)
             self._update_header_checkbox()
             self._refresh_all_summaries()
+
+    def _show_queue_context_menu(self, pos) -> None:
+        idx = self.tbl_queue.indexAt(pos)
+        if not idx.isValid():
+            return
+        row = idx.row()
+        if row < 0 or row >= len(self.items):
+            return
+        item = self.items[row]
+        is_idle = self._batch_worker is None
+        menu = QMenu(self)
+
+        prof_menu = menu.addMenu("Assign Profile Override")
+        prof_menu.setEnabled(is_idle)
+
+        act_global = QAction("Use Global Active Profile (No Override)", self)
+        act_global.setCheckable(True)
+        act_global.setChecked(item.profile_override is None)
+        act_global.triggered.connect(lambda: self._set_item_profile_override(row, None))
+        prof_menu.addAction(act_global)
+        prof_menu.addSeparator()
+
+        for p in self.profile_manager.all_profiles():
+            lbl = f"[Custom] {p.name}" if not p.is_builtin else p.name
+            act_p = QAction(lbl, self)
+            act_p.setCheckable(True)
+            act_p.setChecked(item.profile_override is not None and item.profile_override.id == p.id)
+            act_p.triggered.connect(lambda _c=False, r=row, pr=p: self._set_item_profile_override(r, pr.clone()))
+            prof_menu.addAction(act_p)
+
+        act_custom = QAction("Customize Settings for This File...", self)
+        act_custom.setEnabled(is_idle)
+        act_custom.triggered.connect(lambda: self._customize_single_item(row))
+        menu.addAction(act_custom)
+
+        act_range = QAction("Set Custom Page Range...", self)
+        act_range.setEnabled(is_idle)
+        act_range.triggered.connect(lambda: self._set_item_page_range(row))
+        menu.addAction(act_range)
+
+        if item.has_override:
+            menu.addSeparator()
+            act_clear = QAction("Clear File Overrides", self)
+            act_clear.setEnabled(is_idle)
+            act_clear.triggered.connect(lambda: self._set_item_profile_override(row, None))
+            menu.addAction(act_clear)
+
+        menu.addSeparator()
+        act_reveal = QAction("Show Source in Explorer", self)
+        act_reveal.setEnabled(item.source_path.exists())
+        act_reveal.triggered.connect(lambda: self._reveal_in_explorer(item.source_path))
+        menu.addAction(act_reveal)
+
+        menu.exec(self.tbl_queue.viewport().mapToGlobal(pos))
+
+    def _set_item_profile_override(self, row: int, profile: Optional[OutputProfile]) -> None:
+        if row < 0 or row >= len(self.items):
+            return
+        self.items[row].profile_override = profile.clone() if profile is not None else None
+        self._update_row_widgets(row)
+        if self.tbl_queue.currentRow() == row:
+            self.preview_panel.refresh_metadata_only(self.options_for_item(self.items[row]))
+        self._refresh_all_summaries()
+
+    def _customize_single_item(self, row: int) -> None:
+        if row < 0 or row >= len(self.items) or self._batch_worker is not None:
+            return
+        item = self.items[row]
+        base = item.profile_override if item.profile_override is not None else self.active_profile
+        dlg = OutputCustomizationDialog(
+            profile_manager=self.profile_manager,
+            current_profile=base,
+            parent=self,
+            per_file_name=item.filename,
+            jbig2_available=self.engine.is_jbig2_available(),
+        )
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        self._populate_quick_profile_combo(select_id=self.active_profile.id)
+        self._persist_profile_state()
+        if accepted:
+            item.profile_override = dlg.result_profile
+            self._update_row_widgets(row)
+            if self.tbl_queue.currentRow() == row:
+                self.preview_panel.refresh_metadata_only(self.options_for_item(item))
+            self._refresh_all_summaries()
+
+    def _set_item_page_range(self, row: int) -> None:
+        if row < 0 or row >= len(self.items) or self._batch_worker is not None:
+            return
+        item = self.items[row]
+        cur_p = item.profile_override.clone() if item.profile_override is not None else self.active_profile.clone()
+        txt, ok = QInputDialog.getText(
+            self,
+            f"Page Range — {item.filename}",
+            f"Enter pages to convert out of {item.page_count or '?'} (leave blank for all):\n"
+            "Examples: 1-20, 25, 30-end, odd, even",
+            text=cur_p.page_range,
+        )
+        if not ok:
+            return
+        cur_p.page_range = txt.strip()
+        if not cur_p.page_range and cur_p.matches_settings(self.active_profile):
+            item.profile_override = None
+        else:
+            item.profile_override = cur_p
+        self._update_row_widgets(row)
+        if self.tbl_queue.currentRow() == row:
+            self.preview_panel.refresh_metadata_only(self.options_for_item(item))
+        self._refresh_all_summaries()
 
     def _start_inspection(self, item: QueueItem) -> None:
         worker = FileInspectorWorker(self.engine, item.id, item.source_path)
@@ -774,7 +1078,7 @@ class MainWindow(QMainWindow):
 
         sel_row = self.tbl_queue.currentRow()
         if sel_row >= 0 and sel_row < len(self.items) and self.items[sel_row].id == item_id:
-            self.preview_panel.set_queue_item(item, self.current_conversion_options())
+            self.preview_panel.set_queue_item(item, self.options_for_item(item))
 
         self._stop_spinner_if_idle()
         self._refresh_all_summaries()
@@ -852,15 +1156,22 @@ class MainWindow(QMainWindow):
         if row < 0 or row >= len(self.items):
             return
         item = self.items[row]
-        opts = self.current_conversion_options()
+        opts = self.options_for_item(item)
 
         # --- Queue Table ---
         c0 = self.tbl_queue.item(row, 0)
         c0.setData(ROLE_CHECKED, item.checked)
 
         c1 = self.tbl_queue.item(row, 1)
-        c1.setText(item.filename)
-        c1.setToolTip(str(item.source_path))
+        if item.has_override and item.profile_override is not None:
+            ov_tag = item.profile_override.name
+            if item.profile_override.page_range.strip():
+                ov_tag += f", p.{item.profile_override.page_range.strip()}"
+            c1.setText(f"{item.filename}  [{ov_tag}]")
+            c1.setToolTip(f"{item.source_path}\nPer-file override: {ov_tag}")
+        else:
+            c1.setText(item.filename)
+            c1.setToolTip(f"{item.source_path}\nRight-click to assign a per-file profile or page range")
 
         c2 = self.tbl_queue.item(row, 2)
         c2.setText(f"{item.page_count:,}" if item.info and item.page_count > 0 else "…")
@@ -970,7 +1281,7 @@ class MainWindow(QMainWindow):
                 self.tbl_results.blockSignals(True)
                 self.tbl_results.selectRow(row)
                 self.tbl_results.blockSignals(False)
-            self.preview_panel.set_queue_item(self.items[row], self.current_conversion_options())
+            self.preview_panel.set_queue_item(self.items[row], self.options_for_item(self.items[row]))
         else:
             self.preview_panel.set_queue_item(None, self.current_conversion_options())
 
@@ -981,7 +1292,11 @@ class MainWindow(QMainWindow):
 
     def _on_options_changed(self, *_args) -> None:
         self._sync_all_table_rows()
-        self.preview_panel.refresh_metadata_only(self.current_conversion_options())
+        row = self.tbl_queue.currentRow()
+        if 0 <= row < len(self.items):
+            self.preview_panel.refresh_metadata_only(self.options_for_item(self.items[row]))
+        else:
+            self.preview_panel.refresh_metadata_only(self.current_conversion_options())
         self._refresh_all_summaries()
 
     def _browse_output_folder(self) -> None:
@@ -1000,7 +1315,7 @@ class MainWindow(QMainWindow):
         checked_items = [it for it in self.items if it.checked]
 
         total_pages = sum(it.page_count for it in checked_items if it.info)
-        total_est = sum(estimate_pdf_size_bytes(it.info, opts) for it in checked_items if it.info)
+        total_est = sum(estimate_pdf_size_bytes(it.info, self.options_for_item(it)) for it in checked_items if it.info)
 
         if len(checked_items) == len(self.items):
             f_label = f"{len(self.items):,} file{'s' if len(self.items) != 1 else ''}"
@@ -1151,7 +1466,7 @@ class MainWindow(QMainWindow):
 
         self._sync_all_table_rows()
 
-        jobs = [(it.id, it.source_path, it.info) for it in target_items]
+        jobs = [(it.id, it.source_path, it.info, self.options_for_item(it)) for it in target_items]
         self._active_batch_total = len(jobs)
         self._active_batch_done = 0
         self._active_batch_current_idx = 0
@@ -1163,6 +1478,9 @@ class MainWindow(QMainWindow):
 
         self.btn_start_pause.setText("❚❚  Pause")
         self.btn_stop.setEnabled(True)
+        self.cmb_quick_profile.setEnabled(False)
+        self.btn_customize_output.setEnabled(False)
+        self.btn_reset_default_profile.setEnabled(False)
         self.chk_preserve_bookmarks.setEnabled(False)
         self.chk_preserve_text.setEnabled(False)
         for btn in self.quality_group.buttons():
@@ -1286,6 +1604,9 @@ class MainWindow(QMainWindow):
         self._stop_spinner_if_idle()
 
         # Re-enable option controls
+        self.cmb_quick_profile.setEnabled(True)
+        self.btn_customize_output.setEnabled(True)
+        self.btn_reset_default_profile.setEnabled(True)
         self.chk_preserve_bookmarks.setEnabled(True)
         self.chk_preserve_text.setEnabled(True)
         for btn in self.quality_group.buttons():
@@ -1326,7 +1647,7 @@ class MainWindow(QMainWindow):
         item = self.items[row]
         menu = QMenu(self)
 
-        act_open = QAction("Open Converted PDF", self)
+        act_open = QAction("Open Converted Output", self)
         has_pdf = bool(item.result.output_path and item.result.output_path.is_file())
         act_open.setEnabled(has_pdf)
         act_open.triggered.connect(
@@ -1415,9 +1736,9 @@ class MainWindow(QMainWindow):
             self._batch_worker.stop()
             self._batch_worker.wait(3000)
 
-        # Persist current output folder preference if custom
+        # Persist current output folder and active/custom profiles on exit
         if not self.settings.save_alongside_source and self.txt_output_folder.text().strip():
             self.settings.default_output_folder = self.txt_output_folder.text().strip()
-            save_app_settings(self.settings)
+        self._persist_profile_state()
 
         super().closeEvent(event)

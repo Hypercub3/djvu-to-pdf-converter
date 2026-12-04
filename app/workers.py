@@ -148,6 +148,55 @@ class PageTextWorker(QRunnable):
             self.signals.failed.emit(str(self.djvu_path), self.page_number, str(exc), self.token)
 
 
+class OutputPreviewSignals(QObject):
+    rendered = Signal(str, int, QImage, int, str, int)  # (path_str, page_num, qimg, size_bytes, tag, token)
+    failed = Signal(str, int, str, int)
+
+
+class OutputPreviewWorker(QRunnable):
+    """Render a live WYSIWYG single-page output preview through the active conversion pipeline."""
+
+    def __init__(
+        self,
+        engine: DjVuEngine,
+        info: DjVuFileInfo,
+        page_number: int,
+        options: ConversionOptions,
+        max_display_px: int,
+        token: int,
+        cancel_flag: List[bool] | None = None,
+    ) -> None:
+        super().__init__()
+        self.setAutoDelete(True)
+        self.engine = engine
+        self.info = info
+        self.page_number = page_number
+        self.options = options
+        self.max_display_px = max_display_px
+        self.token = token
+        self.cancel_flag = cancel_flag
+        self.signals = OutputPreviewSignals()
+
+    def run(self) -> None:
+        if self.cancel_flag and self.cancel_flag[0]:
+            return
+        try:
+            pil_img, byte_len, tag = self.engine.render_output_preview_page(
+                self.info,
+                self.page_number,
+                self.options,
+                max_display_px=self.max_display_px,
+            )
+            if self.cancel_flag and self.cancel_flag[0]:
+                return
+            qimg = pil_to_qimage(pil_img)
+            self.signals.rendered.emit(
+                str(self.info.path), self.page_number, qimg, byte_len, tag, self.token
+            )
+        except Exception as exc:
+            self.signals.failed.emit(str(self.info.path), self.page_number, str(exc), self.token)
+
+
 class BatchConversionWorker(QThread):
     """
     Dedicated QThread managing sequential multi-file DjVu-to-PDF conversion with
@@ -163,7 +212,7 @@ class BatchConversionWorker(QThread):
     def __init__(
         self,
         engine: DjVuEngine,
-        jobs: List[Tuple[str, Path, DjVuFileInfo | None]],
+        jobs: List[Tuple],
         options: ConversionOptions,
         parent: QObject | None = None,
     ) -> None:
@@ -217,22 +266,26 @@ class BatchConversionWorker(QThread):
             self.batch_finished.emit(False)
             return
 
-        # Ensure every job has DjVuFileInfo before starting
-        resolved_jobs: List[Tuple[str, DjVuFileInfo]] = []
-        for item_id, src_path, maybe_info in self.jobs:
+        # Ensure every job has DjVuFileInfo and resolved ConversionOptions before starting
+        resolved_jobs: List[Tuple[str, DjVuFileInfo, ConversionOptions]] = []
+        for raw_job in self.jobs:
             if self._cancel_event.is_set():
                 self.batch_finished.emit(True)
                 return
+            item_id = raw_job[0]
+            src_path = raw_job[1]
+            maybe_info = raw_job[2]
+            item_opts = raw_job[3] if len(raw_job) >= 4 and raw_job[3] is not None else self.options
             info = maybe_info if maybe_info is not None else self.engine.inspect_file(src_path)
-            resolved_jobs.append((item_id, info))
+            resolved_jobs.append((item_id, info, item_opts))
 
-        total_batch_pages = max(1, sum(max(1, inf.page_count) for _, inf in resolved_jobs))
+        total_batch_pages = max(1, sum(max(1, inf.page_count) for _, inf, _ in resolved_jobs))
         completed_batch_pages = 0
         start_clock = time.perf_counter()
 
         was_cancelled = False
 
-        for file_idx, (item_id, info) in enumerate(resolved_jobs, start=1):
+        for file_idx, (item_id, info, item_opts) in enumerate(resolved_jobs, start=1):
             if self._cancel_event.is_set():
                 was_cancelled = True
                 break
@@ -264,7 +317,7 @@ class BatchConversionWorker(QThread):
             try:
                 result = self.engine.convert_file(
                     info=info,
-                    options=self.options,
+                    options=item_opts,
                     progress_callback=on_page_progress,
                     pause_event=self._pause_event,
                     cancel_event=self._cancel_event,

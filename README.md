@@ -19,10 +19,16 @@ A Windows desktop batch utility for converting `.djvu` and `.djv` documents to h
   - **Compressed PDF 1.5+ Object Streams (`use_objstms=1`)**: Compresses page dictionaries, bookmark trees, and font metadata.
 - **Output Quality Presets & Transparent Fallback**:
   - **Match source (recommended)**: Preserves native pixel dimensions and lossless 1-bit Group 4 (or lossless JBIG2) encoding on compatible bitonal JB2 sources. Automatically falls back to **High** quality on IW44/MRC pages and records the fallback in **Results**.
-  - **High**: Full native resolution with MRC layer preservation, JPX/JPEG (`Q=90`), and lossless bitonal masks.
-  - **Standard**: Capped at 200 DPI (`Q=74`) with gentle paper whitening for balanced file size and clarity.
-  - **Compact**: Capped at 130 DPI (`Q=52`) with paper whitening and genuine Group 4 / JBIG2 bitonal downsampling.
-  - **Ultra Compact**: Aggressive MRC background scaling, adaptive local 1-bit binarization on text-only wavelet scans, paper whitening, and JBIG2/JPX compression for minimum archive size.
+  - **High / Standard / Compact / Ultra Compact / Custom**: Five built-in quality tiers plus a **Custom** tier driven by granular overrides.
+- **Bulk Profiles & Output Format Customization (`Customize...`)**:
+  - **10 Built-In Profiles + Unlimited Custom Profiles**: Switch all output settings in bulk from the main `Conversion Options` bar, restore factory settings anytime with the **`Default`** profile (**`Reset Default`**), or create, rename, delete, import, and export custom JSON profiles.
+  - **Per-File Overrides**: Right-click any queued file to assign a file-specific profile, custom settings, or page range within the same batch.
+  - **Live WYSIWYG Output Preview**: Toggle **`Output Preview`** in the `Selected File` inspector to inspect the real converted page image (B&W threshold, whitening, margins, compression) and exact encoded KB size before converting.
+  - **Color & Scan Cleanup**: Auto, Force RGB, Force Grayscale (8-bit), or Force 1-bit Black & White (`Adaptive Local`, `Otsu`, `Fixed Threshold`, `Floyd–Steinberg Dither`, `Smart Hybrid`), MRC layer handling (`Reconstruct 3-Layer`, `Extract 1-Bit Mask Only`, `Flatten`), Paper Whitening (`Auto/Off/Subtle/Strong`), Contrast/Gamma, Despeckle, and Dark Mode Inversion.
+  - **Granular Compression & Codecs**: Independent Text/Mask and Background/Photo max DPI caps, Continuous-tone codec (`Auto`, `JPEG`, `JPEG 2000`, `Lossless FlateDecode`), JPEG quality & chroma subsampling (`4:2:0`/`4:4:4`), JP2 rate, Bitonal codec (`Auto`, `CCITT G4`, `JBIG2 Lossless`, `JBIG2 Symbol Dictionary` + similarity threshold), and Target Max File Size (MB) auto-tuning.
+  - **Page Geometry, Layout & Splitting**: Normalize pages to Letter/A4/Legal/6×9/Custom (mm) with uniform margins and auto-rotation, Auto-crop dark borders, Trim whitespace, Auto-deskew, Auto-split 2-page spreads (LTR/RTL) with aligned OCR text remapping, Page range filtering (`1-20, 25, 30-end, odd, even`), and Output PDF splitting (every N pages, max MB, or by top-level bookmark chapters).
+  - **PDF Standards, Metadata & Security**: Modern PDF 1.5+, Legacy PDF 1.4, and Archival **PDF/A-2b** (XMP + embedded sRGB OutputIntent), optional `qpdf` Fast Web View linearization, initial viewer layout/panel mode, Roman front-matter page labels, custom/stripped metadata, and AES-256 password encryption with granular permissions.
+  - **Alternative Output Formats & Naming**: Export as `.pdf`, Multi-Page `.tif` (G4/LZW/JPEG), `.cbz` image archive (JPEG/PNG/WebP), or extracted plain text (`.txt`), with filename token templates (`{name}`, `{profile}`, `{quality}`, `{color}`, `{dpi}`, `{date}`) and subfolder structure mirroring.
 - **Verified Results & Summary**: Re-opens every generated PDF to verify page count, embedded text extraction, and PDF bookmarks, displaying pill badges (`Yes`, `None in source`, `Not requested`, `No`), active compression tags (`MRC`, `JPX`, `JBIG2`, `1-bit cleanup`), double-click PDF opening, CSV export, and a live completion summary banner.
 
 ## Requirements

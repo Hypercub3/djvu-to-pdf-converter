@@ -48,7 +48,7 @@ from .models import (
     estimate_pdf_size_bytes,
     format_bytes,
 )
-from .workers import PageTextWorker, ThumbnailRenderWorker
+from .workers import OutputPreviewWorker, PageTextWorker, ThumbnailRenderWorker
 
 
 class VirtualThumbnailGrid(QAbstractScrollArea):
@@ -308,8 +308,11 @@ class PreviewPanel(QFrame):
         self._pool.setMaxThreadCount(3)
 
         self._current_item: Optional[QueueItem] = None
+        self._current_options: Optional[ConversionOptions] = None
         self._current_page: int = 1
         self._token: int = 0
+        self._preview_token: int = 0
+        self._output_preview_enabled: bool = False
         self._cancel_flag: List[bool] = [False]
 
         self._thumb_lru: OrderedDict[Tuple[str, int, int], QPixmap] = OrderedDict()
@@ -361,6 +364,22 @@ class PreviewPanel(QFrame):
             self._tab_group.addButton(btn, idx)
             tab_row.addWidget(btn)
         tab_row.addStretch(1)
+
+        self.btn_output_preview = QPushButton("Output Preview")
+        self.btn_output_preview.setCheckable(True)
+        self.btn_output_preview.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_output_preview.setToolTip(
+            "Preview the actual converted output (color mode, 1-bit B&W, compression, margins, and page size in KB)"
+        )
+        self.btn_output_preview.setStyleSheet(
+            "QPushButton { background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; border-radius: 5px; "
+            "padding: 3px 9px; font-size: 11px; font-weight: 600; margin-bottom: 4px; }"
+            "QPushButton:hover { background: #E2E8F0; color: #0F172A; }"
+            "QPushButton:checked { background: #1967D2; color: #FFFFFF; border-color: #1557B0; }"
+        )
+        self.btn_output_preview.toggled.connect(self._on_output_preview_toggled)
+        tab_row.addWidget(self.btn_output_preview)
+
         self._tab_group.idClicked.connect(self._switch_subtab)
         root.addWidget(tab_bar)
 
@@ -372,7 +391,15 @@ class PreviewPanel(QFrame):
         pages_page = QWidget()
         pages_layout = QVBoxLayout(pages_page)
         pages_layout.setContentsMargins(0, 2, 0, 0)
-        pages_layout.setSpacing(0)
+        pages_layout.setSpacing(4)
+
+        self.lbl_output_preview_bar = QLabel("")
+        self.lbl_output_preview_bar.setStyleSheet(
+            "font-size: 11px; font-weight: 600; color: #1E3A8A; background: #EEF4FC; "
+            "border: 1px solid #C8DDF8; border-radius: 5px; padding: 4px 8px;"
+        )
+        self.lbl_output_preview_bar.setVisible(False)
+        pages_layout.addWidget(self.lbl_output_preview_bar)
 
         self.pages_mode_stack = QStackedWidget()
 
@@ -575,18 +602,37 @@ class PreviewPanel(QFrame):
                 self._load_current_page_text()
 
     def refresh_metadata_only(self, options: ConversionOptions) -> None:
-        """Refresh estimated PDF size and encoding metadata when quality/options change."""
+        """Refresh estimated output size, encoding metadata, and live Output Preview when options change."""
+        self._current_options = options
         item = self._current_item
         if item is None or item.info is None:
             return
         info = item.info
         est = estimate_pdf_size_bytes(info, options)
-        meta = f"Pages: {info.page_count:,}   |   Est. PDF size: {format_bytes(est)}"
+        fmt_ext = options.profile.output_format.value.upper()
+        meta = f"Pages: {info.page_count:,}   |   Est. {fmt_ext} size: {format_bytes(est)}"
         if info.page_count > 0:
             meta += f"   •   {info.encoding_summary}"
+        if item.has_override and item.profile_override is not None:
+            meta += f"   •   Override: {item.profile_override.name}"
         self.lbl_meta.setText(meta)
         self.btn_tab_pages.setText(f"Pages ({info.page_count:,})")
         self.btn_tab_bookmarks.setText(f"Bookmarks ({info.bookmark_count:,})")
+        if self._output_preview_enabled and self.stack.currentIndex() == 0:
+            self._render_single_page_zoom()
+
+    def _on_output_preview_toggled(self, checked: bool) -> None:
+        self._output_preview_enabled = checked
+        self.lbl_output_preview_bar.setVisible(checked)
+        if checked:
+            if self.stack.currentIndex() != 0:
+                self._switch_subtab(0)
+            if self.cmb_zoom.currentIndex() == 0:
+                self.cmb_zoom.setCurrentIndex(1)
+            else:
+                self._render_single_page_zoom()
+        else:
+            self._refresh_current_page_visual()
 
     def _cancel_pending(self) -> None:
         self._cancel_flag[0] = True
@@ -712,6 +758,12 @@ class PreviewPanel(QFrame):
 
     def _on_zoom_mode_changed(self, idx: int) -> None:
         if idx == 0:
+            if self._output_preview_enabled:
+                self.btn_output_preview.blockSignals(True)
+                self.btn_output_preview.setChecked(False)
+                self.btn_output_preview.blockSignals(False)
+                self._output_preview_enabled = False
+                self.lbl_output_preview_bar.setVisible(False)
             self.pages_mode_stack.setCurrentIndex(0)
             self.grid_view.set_selected_page(self._current_page, ensure_visible=True)
             self._schedule_visible_thumbnails()
@@ -787,6 +839,29 @@ class PreviewPanel(QFrame):
 
         path_str = str(item.source_path)
         pno = self._current_page
+
+        if self._output_preview_enabled and self._current_options is not None:
+            self._preview_token += 1
+            ptok = self._preview_token
+            self.lbl_output_preview_bar.setVisible(True)
+            self.lbl_output_preview_bar.setText(f"Rendering Output Preview for Page {pno}…")
+            self.lbl_single_image.setPixmap(QPixmap())
+            self.lbl_single_image.setText(f"Rendering live output preview for Page {pno}…")
+            max_disp = max(req_w, req_h)
+            worker = OutputPreviewWorker(
+                engine=self.engine,
+                info=item.info,
+                page_number=pno,
+                options=self._current_options,
+                max_display_px=min(1500, max(500, max_disp)),
+                token=ptok,
+                cancel_flag=self._cancel_flag,
+            )
+            worker.signals.rendered.connect(self._on_output_preview_rendered)
+            worker.signals.failed.connect(self._on_output_preview_failed)
+            self._pool.start(worker)
+            return
+
         key = (path_str, pno, req_w)
         cached = self._thumb_lru.get(key)
         if cached is not None:
@@ -813,6 +888,36 @@ class PreviewPanel(QFrame):
         worker.signals.rendered.connect(self._on_thumbnail_rendered)
         worker.signals.failed.connect(self._on_thumbnail_failed)
         self._pool.start(worker)
+
+    def _on_output_preview_rendered(
+        self, path_str: str, page_number: int, qimage: QImage, byte_len: int, tag: str, token: int
+    ) -> None:
+        if token != self._preview_token or not self._output_preview_enabled or self._current_item is None:
+            return
+        if str(self._current_item.source_path) != path_str or page_number != self._current_page:
+            return
+        pix = QPixmap.fromImage(qimage)
+        if self.cmb_zoom.currentText() == "Single Page":
+            vp_w = max(280, self.single_scroll.viewport().width() - 28)
+            vp_h = max(320, self.single_scroll.viewport().height() - 28)
+            if pix.width() > vp_w or pix.height() > vp_h:
+                pix = pix.scaled(
+                    vp_w,
+                    vp_h,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+        self.lbl_single_image.setText("")
+        self.lbl_single_image.setPixmap(pix)
+        self.lbl_output_preview_bar.setText(
+            f"Live Output Preview (Page {page_number})  •  Exact size: {format_bytes(byte_len)}  •  {tag}"
+        )
+
+    def _on_output_preview_failed(self, path_str: str, page_number: int, err: str, token: int) -> None:
+        if token != self._preview_token or not self._output_preview_enabled:
+            return
+        self.lbl_output_preview_bar.setText(f"Output Preview error on Page {page_number}")
+        self.lbl_single_image.setText(f"Could not render output preview for page {page_number}:\n{err}")
 
     def _on_thumbnail_rendered(
         self, path_str: str, page_number: int, max_w: int, qimage: QImage, token: int
