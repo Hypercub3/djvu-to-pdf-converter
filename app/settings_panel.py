@@ -1,0 +1,288 @@
+"""Top-level 'Settings' tab for DjVuLibre engine configuration, conflict policy, and performance."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .djvu_engine import DjVuEngine, find_djvulibre_dir, get_djvulibre_version
+from .models import AppSettings, ConflictPolicy
+
+
+class SettingsPanel(QWidget):
+    """Settings tab allowing users to verify DjVuLibre tools, file conflict policy, and worker count."""
+
+    settings_changed = Signal(object)  # AppSettings
+
+    def __init__(
+        self,
+        engine: DjVuEngine,
+        initial_settings: AppSettings,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.engine = engine
+        self._settings = initial_settings
+        self._build_ui()
+        self._load_into_widgets(initial_settings)
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 16, 16, 16)
+        outer.setSpacing(14)
+
+        # Card 1: DjVuLibre Engine
+        eng_card = QFrame()
+        eng_card.setObjectName("CardFrame")
+        eng_lay = QVBoxLayout(eng_card)
+        eng_lay.setContentsMargins(18, 16, 18, 16)
+        eng_lay.setSpacing(10)
+
+        lbl_eng_title = QLabel("DjVuLibre Engine")
+        lbl_eng_title.setObjectName("CardTitle")
+        eng_lay.addWidget(lbl_eng_title)
+
+        lbl_eng_desc = QLabel(
+            "Page decoding, bookmark inspection, and hidden text extraction use DjVuLibre's "
+            "ddjvu, djvused, and djvudump utilities combined with PyMuPDF."
+        )
+        lbl_eng_desc.setObjectName("SubtleText")
+        lbl_eng_desc.setWordWrap(True)
+        eng_lay.addWidget(lbl_eng_desc)
+
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(8)
+        lbl_dir = QLabel("DjVuLibre Folder:")
+        lbl_dir.setFixedWidth(125)
+        dir_row.addWidget(lbl_dir)
+
+        self.txt_djvu_dir = QLineEdit()
+        self.txt_djvu_dir.setPlaceholderText("Auto-detect from standard installation paths...")
+        dir_row.addWidget(self.txt_djvu_dir, 1)
+
+        btn_browse_djvu = QPushButton("Browse...")
+        btn_browse_djvu.setObjectName("SecondaryButton")
+        btn_browse_djvu.clicked.connect(self._browse_djvu_dir)
+        dir_row.addWidget(btn_browse_djvu)
+
+        btn_autodetect = QPushButton("Auto-Detect")
+        btn_autodetect.setObjectName("SecondaryButton")
+        btn_autodetect.clicked.connect(self._autodetect_djvu)
+        dir_row.addWidget(btn_autodetect)
+        eng_lay.addLayout(dir_row)
+
+        status_row = QHBoxLayout()
+        status_row.setSpacing(10)
+        lbl_st = QLabel("Engine Status:")
+        lbl_st.setFixedWidth(125)
+        status_row.addWidget(lbl_st)
+
+        self.lbl_engine_badge = QLabel("Checking...")
+        status_row.addWidget(self.lbl_engine_badge)
+        status_row.addStretch(1)
+        eng_lay.addLayout(status_row)
+
+        outer.addWidget(eng_card)
+
+        # Card 2: Output & File Handling
+        out_card = QFrame()
+        out_card.setObjectName("CardFrame")
+        out_lay = QVBoxLayout(out_card)
+        out_lay.setContentsMargins(18, 16, 18, 16)
+        out_lay.setSpacing(12)
+
+        lbl_out_title = QLabel("Output & Existing File Handling")
+        lbl_out_title.setObjectName("CardTitle")
+        out_lay.addWidget(lbl_out_title)
+
+        self.chk_alongside = QCheckBox("Save converted PDFs in the same folder as each source DjVu file")
+        self.chk_alongside.toggled.connect(self._on_alongside_toggled)
+        out_lay.addWidget(self.chk_alongside)
+
+        def_dir_row = QHBoxLayout()
+        def_dir_row.setSpacing(8)
+        lbl_def_out = QLabel("Default Output:")
+        lbl_def_out.setFixedWidth(125)
+        def_dir_row.addWidget(lbl_def_out)
+
+        self.txt_default_out = QLineEdit()
+        def_dir_row.addWidget(self.txt_default_out, 1)
+
+        self.btn_browse_out = QPushButton("Browse...")
+        self.btn_browse_out.setObjectName("SecondaryButton")
+        self.btn_browse_out.clicked.connect(self._browse_default_out)
+        def_dir_row.addWidget(self.btn_browse_out)
+        out_lay.addLayout(def_dir_row)
+
+        conflict_row = QHBoxLayout()
+        conflict_row.setSpacing(8)
+        lbl_conf = QLabel("If PDF Exists:")
+        lbl_conf.setFixedWidth(125)
+        conflict_row.addWidget(lbl_conf)
+
+        self.cmb_conflict = QComboBox()
+        self.cmb_conflict.addItem("Auto-rename new file — e.g. book (1).pdf (recommended)", ConflictPolicy.RENAME.value)
+        self.cmb_conflict.addItem("Overwrite existing PDF file", ConflictPolicy.OVERWRITE.value)
+        self.cmb_conflict.addItem("Skip file if target PDF already exists", ConflictPolicy.SKIP.value)
+        self.cmb_conflict.setMinimumWidth(360)
+        conflict_row.addWidget(self.cmb_conflict)
+        conflict_row.addStretch(1)
+        out_lay.addLayout(conflict_row)
+
+        outer.addWidget(out_card)
+
+        # Card 3: Performance & Preview Cache
+        perf_card = QFrame()
+        perf_card.setObjectName("CardFrame")
+        perf_lay = QVBoxLayout(perf_card)
+        perf_lay.setContentsMargins(18, 16, 18, 16)
+        perf_lay.setSpacing(12)
+
+        lbl_perf_title = QLabel("Performance & Preview Cache")
+        lbl_perf_title.setObjectName("CardTitle")
+        perf_lay.addWidget(lbl_perf_title)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+
+        lbl_threads = QLabel("Parallel Page Workers:")
+        lbl_threads.setFixedWidth(145)
+        grid.addWidget(lbl_threads, 0, 0)
+
+        self.spin_threads = QSpinBox()
+        self.spin_threads.setRange(1, 8)
+        self.spin_threads.setSuffix(" threads")
+        self.spin_threads.setFixedWidth(130)
+        grid.addWidget(self.spin_threads, 0, 1)
+
+        lbl_th_hint = QLabel("Higher values speed up multi-page DjVu rendering on multi-core CPUs.")
+        lbl_th_hint.setObjectName("SubtleText")
+        grid.addWidget(lbl_th_hint, 0, 2)
+
+        lbl_cache = QLabel("Thumbnail Cache Size:")
+        grid.addWidget(lbl_cache, 1, 0)
+
+        self.spin_cache = QSpinBox()
+        self.spin_cache.setRange(32, 512)
+        self.spin_cache.setSingleStep(32)
+        self.spin_cache.setSuffix(" pages")
+        self.spin_cache.setFixedWidth(130)
+        grid.addWidget(self.spin_cache, 1, 1)
+
+        lbl_ca_hint = QLabel("Maximum rendered page previews kept in memory while browsing.")
+        lbl_ca_hint.setObjectName("SubtleText")
+        grid.addWidget(lbl_ca_hint, 1, 2)
+        grid.setColumnStretch(2, 1)
+
+        perf_lay.addLayout(grid)
+        outer.addWidget(perf_card)
+
+        # Bottom Save Action Bar
+        act_row = QHBoxLayout()
+        self.lbl_saved_status = QLabel("")
+        self.lbl_saved_status.setStyleSheet("color: #15803D; font-weight: 600;")
+        act_row.addWidget(self.lbl_saved_status)
+        act_row.addStretch(1)
+
+        btn_apply = QPushButton("Save && Apply Settings")
+        btn_apply.setObjectName("PrimaryButton")
+        btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_apply.clicked.connect(self.apply_settings)
+        act_row.addWidget(btn_apply)
+        outer.addLayout(act_row)
+
+        outer.addStretch(1)
+
+    def _load_into_widgets(self, s: AppSettings) -> None:
+        self.txt_djvu_dir.setText(s.djvulibre_dir)
+        self.chk_alongside.setChecked(s.save_alongside_source)
+        self.txt_default_out.setText(s.default_output_folder)
+        self.txt_default_out.setEnabled(not s.save_alongside_source)
+        self.btn_browse_out.setEnabled(not s.save_alongside_source)
+
+        idx = self.cmb_conflict.findData(s.conflict_policy.value)
+        if idx >= 0:
+            self.cmb_conflict.setCurrentIndex(idx)
+
+        self.spin_threads.setValue(s.worker_threads)
+        self.spin_cache.setValue(s.thumbnail_cache_size)
+        self._refresh_engine_badge(s.djvulibre_dir)
+
+    def _on_alongside_toggled(self, checked: bool) -> None:
+        self.txt_default_out.setEnabled(not checked)
+        self.btn_browse_out.setEnabled(not checked)
+
+    def _browse_djvu_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Select DjVuLibre Folder (containing ddjvu.exe and djvused.exe)",
+            self.txt_djvu_dir.text() or r"C:\Program Files (x86)",
+        )
+        if chosen:
+            self.txt_djvu_dir.setText(chosen)
+            self._refresh_engine_badge(chosen)
+
+    def _autodetect_djvu(self) -> None:
+        detected = find_djvulibre_dir("")
+        if detected:
+            self.txt_djvu_dir.setText(str(detected))
+            self._refresh_engine_badge(str(detected))
+        else:
+            self._refresh_engine_badge("")
+
+    def _browse_default_out(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Select Default Output Folder",
+            self.txt_default_out.text() or str(Path.home()),
+        )
+        if chosen:
+            self.txt_default_out.setText(chosen)
+
+    def _refresh_engine_badge(self, preferred: str) -> None:
+        resolved = find_djvulibre_dir(preferred.strip())
+        if resolved:
+            ver = get_djvulibre_version(resolved)
+            self.lbl_engine_badge.setText(f"Ready — {ver} ({resolved})")
+            self.lbl_engine_badge.setStyleSheet(
+                "font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 10px; "
+                "background: #DCFCE7; color: #15803D;"
+            )
+        else:
+            self.lbl_engine_badge.setText("Not Found — Install DjVuLibre or browse to its folder")
+            self.lbl_engine_badge.setStyleSheet(
+                "font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 10px; "
+                "background: #FEE2E2; color: #B91C1C;"
+            )
+
+    def apply_settings(self) -> None:
+        cp_val = str(self.cmb_conflict.currentData() or ConflictPolicy.RENAME.value)
+        updated = AppSettings(
+            djvulibre_dir=self.txt_djvu_dir.text().strip(),
+            default_output_folder=self.txt_default_out.text().strip(),
+            save_alongside_source=self.chk_alongside.isChecked(),
+            conflict_policy=ConflictPolicy(cp_val),
+            worker_threads=self.spin_threads.value(),
+            thumbnail_cache_size=self.spin_cache.value(),
+        )
+        self._settings = updated
+        self.engine.set_djvulibre_dir(updated.djvulibre_dir)
+        self._refresh_engine_badge(updated.djvulibre_dir)
+        self.lbl_saved_status.setText("✓ Settings saved")
+        self.settings_changed.emit(updated)
