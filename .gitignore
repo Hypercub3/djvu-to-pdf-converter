@@ -19,8 +19,9 @@ env/
 .ruff_cache/
 *.log
 
-# Runtime machine-specific application settings
+# Runtime machine-specific application settings & optional external binaries
 /settings.json
+/tools/
 
 # Environment variables & local secrets
 .env

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Sequence, Tuple, Union
 
-from .models import BookmarkNode, PageTextData, TextSpan
+from .models import BookmarkNode, PageTextData, TextLine, TextSpan
 
 
 @dataclass
@@ -280,6 +280,52 @@ def bookmarks_to_pymupdf_toc(
     return normalized
 
 
+def _cluster_spans_into_lines(word_spans: Sequence[TextSpan]) -> List[TextLine]:
+    """
+    Group ordered word spans into horizontal TextLine runs, splitting only when vertical
+    overlap breaks or X jumps backward (e.g. wrapped lines inside a para/region zone).
+    """
+    lines: List[TextLine] = []
+    cur_words: List[TextSpan] = []
+
+    def flush_cur() -> None:
+        if not cur_words:
+            return
+        lines.append(
+            TextLine(
+                xmin=min(w.xmin for w in cur_words),
+                ymin=min(w.ymin for w in cur_words),
+                xmax=max(w.xmax for w in cur_words),
+                ymax=max(w.ymax for w in cur_words),
+                words=list(cur_words),
+            )
+        )
+        cur_words.clear()
+
+    for sp in word_spans:
+        if not cur_words:
+            cur_words.append(sp)
+            continue
+
+        prev = cur_words[-1]
+        prev_h = max(1, prev.ymax - prev.ymin)
+        cur_h = max(1, sp.ymax - sp.ymin)
+        overlap_y = min(prev.ymax, sp.ymax) - max(prev.ymin, sp.ymin)
+        same_band = overlap_y >= -0.15 * min(prev_h, cur_h) and abs(
+            0.5 * (prev.ymin + prev.ymax) - 0.5 * (sp.ymin + sp.ymax)
+        ) <= 0.75 * max(prev_h, cur_h)
+        not_wrapped_back = sp.xmin >= prev.xmin - max(16, prev_h // 2)
+
+        if same_band and not_wrapped_back:
+            cur_words.append(sp)
+        else:
+            flush_cur()
+            cur_words.append(sp)
+
+    flush_cur()
+    return lines
+
+
 def parse_djvu_page_text(
     page_sexpr: SExpr,
     page_number: int = 1,
@@ -287,8 +333,8 @@ def parse_djvu_page_text(
     fallback_height: int = 0,
 ) -> PageTextData:
     """
-    Extract positioned TextSpan items and readable plain text from a single DjVu `(page ...)`
-    S-expression produced by `djvused -u -e print-txt`.
+    Extract positioned TextLine runs, word TextSpan items, and readable plain text from a
+    single DjVu `(page ...)` S-expression produced by `djvused -u -e print-txt`.
     """
     if not isinstance(page_sexpr, list) or len(page_sexpr) < 6:
         return PageTextData(page_number, fallback_width, fallback_height)
@@ -306,6 +352,7 @@ def parse_djvu_page_text(
     djvu_h = fallback_height if fallback_height > 0 else max(py1, py1 - py0)
 
     spans: List[TextSpan] = []
+    text_lines: List[TextLine] = []
     plain_lines: List[str] = []
 
     def collect_leaf_text(node: SExpr) -> str:
@@ -318,7 +365,7 @@ def parse_djvu_page_text(
             return sep.join(p for p in parts if p)
         return ""
 
-    def visit_zone(node: SExpr) -> None:
+    def visit_zone(node: SExpr, inside_line: bool = False) -> None:
         if not isinstance(node, list) or len(node) < 6 or not isinstance(node[0], Symbol):
             return
         ztype = node[0].name.lower()
@@ -339,28 +386,56 @@ def parse_djvu_page_text(
             return
 
         if ztype == "line":
-            # Gather readable line for preview AND visit children or emit leaf line
-            line_words: List[str] = []
             if child_lists:
                 before = len(spans)
                 for ch in child_lists:
-                    visit_zone(ch)
+                    visit_zone(ch, inside_line=True)
                 added = spans[before:]
                 if added:
-                    line_words.append(" ".join(s.text for s in added))
+                    # Keep words grouped in this line, splitting only on anomalous X wrap-backs
+                    sub_lines = _cluster_spans_into_lines(added)
+                    if len(sub_lines) == 1:
+                        text_lines.append(
+                            TextLine(
+                                xmin=min(xmin, sub_lines[0].xmin),
+                                ymin=min(ymin, sub_lines[0].ymin),
+                                xmax=max(xmax, sub_lines[0].xmax),
+                                ymax=max(ymax, sub_lines[0].ymax),
+                                words=sub_lines[0].words,
+                            )
+                        )
+                    else:
+                        text_lines.extend(sub_lines)
+                    plain_lines.append(" ".join(s.text for s in added))
             elif str_leaves:
                 txt = " ".join(s.strip() for s in str_leaves if s.strip())
                 if txt:
-                    line_words.append(txt)
+                    plain_lines.append(txt)
                     if xmax > xmin and ymax > ymin:
-                        spans.append(TextSpan(xmin, ymin, xmax, ymax, txt))
-            if line_words:
-                plain_lines.append(" ".join(line_words))
+                        sp = TextSpan(xmin, ymin, xmax, ymax, txt)
+                        spans.append(sp)
+                        text_lines.append(TextLine(xmin, ymin, xmax, ymax, words=[sp]))
             return
 
         if child_lists:
-            for ch in child_lists:
-                visit_zone(ch)
+            # Check if this container directly holds `word` children without `line` wrappers
+            direct_words = [
+                ch for ch in child_lists
+                if isinstance(ch, list) and ch and isinstance(ch[0], Symbol) and ch[0].name.lower() == "word"
+            ]
+            if direct_words and len(direct_words) == len(child_lists) and not inside_line:
+                before = len(spans)
+                for ch in child_lists:
+                    visit_zone(ch, inside_line=True)
+                added = spans[before:]
+                if added:
+                    clustered = _cluster_spans_into_lines(added)
+                    text_lines.extend(clustered)
+                    for cl in clustered:
+                        plain_lines.append(" ".join(w.text for w in cl.words))
+            else:
+                for ch in child_lists:
+                    visit_zone(ch, inside_line=inside_line)
             if ztype in ("para", "region", "column") and plain_lines and plain_lines[-1] != "":
                 plain_lines.append("")
         elif str_leaves:
@@ -373,15 +448,19 @@ def parse_djvu_page_text(
                 total_h = ymax - ymin
                 step = total_h / len(lines)
                 for idx, ln_txt in enumerate(lines):
-                    # Remember DjVu y goes bottom-up: first line is near ymax
                     ly_max = int(round(ymax - idx * step))
                     ly_min = int(round(ymax - (idx + 1) * step))
                     if ly_max > ly_min:
-                        spans.append(TextSpan(xmin, ly_min, xmax, ly_max, ln_txt))
+                        sp = TextSpan(xmin, ly_min, xmax, ly_max, ln_txt)
+                        spans.append(sp)
+                        text_lines.append(TextLine(xmin, ly_min, xmax, ly_max, words=[sp]))
 
     visit_zone(page_sexpr)
 
-    # Trim trailing blank lines
+    # Fallback if spans were populated without text_lines
+    if spans and not text_lines:
+        text_lines = _cluster_spans_into_lines(spans)
+
     while plain_lines and plain_lines[-1] == "":
         plain_lines.pop()
 
@@ -391,5 +470,6 @@ def parse_djvu_page_text(
         djvu_width=djvu_w,
         djvu_height=djvu_h,
         spans=spans,
+        lines=text_lines,
         plain_text=plain_text,
     )

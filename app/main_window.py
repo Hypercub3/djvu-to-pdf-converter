@@ -96,7 +96,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
 
         self.settings: AppSettings = load_app_settings()
-        self.engine = DjVuEngine(self.settings.djvulibre_dir)
+        self.engine = DjVuEngine(self.settings.djvulibre_dir, self.settings.jbig2_path)
 
         self.items: List[QueueItem] = []
         self._item_by_id: Dict[str, QueueItem] = {}
@@ -363,7 +363,7 @@ class MainWindow(QMainWindow):
 
         # Col 2: Output Quality Radio Group
         col_quality = QVBoxLayout()
-        col_quality.setSpacing(5)
+        col_quality.setSpacing(4)
 
         q_hdr = QHBoxLayout()
         q_hdr.setSpacing(5)
@@ -374,11 +374,13 @@ class MainWindow(QMainWindow):
         lbl_q_info = QLabel("ⓘ")
         lbl_q_info.setStyleSheet("color: #64748B; font-size: 13px;")
         lbl_q_info.setToolTip(
-            "• Match source: Preserves lossless 1-bit CCITT Group 4 at native DPI when supported.\n"
+            "• Match source: Preserves lossless 1-bit CCITT Group 4 (or lossless JBIG2) at native DPI.\n"
             "  Automatically falls back to High quality for IW44 wavelet / multi-layer MRC pages.\n"
-            "• High: Native resolution with high-fidelity JPEG (Q=92) and lossless bitonal masks.\n"
-            "• Standard: Capped at 200 DPI (JPEG Q=75) for balanced size and visual clarity.\n"
-            "• Compact: Capped at 130 DPI (JPEG Q=50) for compact archiving and sharing."
+            "• High: Native resolution with MRC layer preservation, JPX/JPEG (Q=90), and lossless masks.\n"
+            "• Standard: Capped at 200 DPI (MRC + JPX/JPEG Q=74) for balanced size and visual clarity.\n"
+            "• Compact: Capped at 130 DPI (MRC + paper whitening + G4/JBIG2) for compact sharing.\n"
+            "• Ultra Compact: Aggressive MRC background scaling, adaptive 1-bit scan cleanup on text-only\n"
+            "  wavelet pages, paper whitening, and JBIG2/JPX compression for minimum archive size."
         )
         q_hdr.addWidget(lbl_q_info)
         q_hdr.addStretch(1)
@@ -389,9 +391,16 @@ class MainWindow(QMainWindow):
         self.rad_high = QRadioButton("High (larger file, best fidelity)")
         self.rad_standard = QRadioButton("Standard (balanced size and quality)")
         self.rad_compact = QRadioButton("Compact (smaller file)")
+        self.rad_ultra_compact = QRadioButton("Ultra Compact (maximum compression)")
 
         self.rad_match.setChecked(True)
-        for idx, rad in enumerate([self.rad_match, self.rad_high, self.rad_standard, self.rad_compact]):
+        for idx, rad in enumerate([
+            self.rad_match,
+            self.rad_high,
+            self.rad_standard,
+            self.rad_compact,
+            self.rad_ultra_compact,
+        ]):
             self.quality_group.addButton(rad, idx)
             col_quality.addWidget(rad)
 
@@ -620,7 +629,7 @@ class MainWindow(QMainWindow):
                 if item.info is None or item.info.inspect_error:
                     item.status = QueueStatus.INSPECTING
                     self._start_inspection(item)
-            self._sync_all_table_rows()
+        self._on_options_changed()
 
     # --- Current Options Builder ---
 
@@ -630,6 +639,7 @@ class MainWindow(QMainWindow):
             1: QualityPreset.HIGH,
             2: QualityPreset.STANDARD,
             3: QualityPreset.COMPACT,
+            4: QualityPreset.ULTRA_COMPACT,
         }
         q_preset = q_map.get(self.quality_group.checkedId(), QualityPreset.MATCH_SOURCE)
         return ConversionOptions(
@@ -640,6 +650,11 @@ class MainWindow(QMainWindow):
             save_alongside_source=self.settings.save_alongside_source,
             conflict_policy=self.settings.conflict_policy,
             worker_threads=self.settings.worker_threads,
+            jbig2_path=self.settings.jbig2_path,
+            jbig2_symbol_mode=self.settings.jbig2_symbol_mode,
+            use_jpeg2000=self.settings.use_jpeg2000,
+            preserve_mrc_layers=self.settings.preserve_mrc_layers,
+            has_jbig2_available=self.engine.is_jbig2_available(),
         )
 
     # --- File Queue Management & Drag-and-Drop ---

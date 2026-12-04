@@ -1,7 +1,8 @@
-"""Top-level 'Settings' tab for DjVuLibre engine configuration, conflict policy, and performance."""
+"""Top-level 'Settings' tab for DjVuLibre engine, PDF compression/JBIG2 options, conflict policy, and performance."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -22,10 +24,11 @@ from PySide6.QtWidgets import (
 
 from .djvu_engine import DjVuEngine, find_djvulibre_dir, get_djvulibre_version
 from .models import AppSettings, ConflictPolicy
+from .pdf_compression import find_jbig2_exe, get_jbig2_version
 
 
 class SettingsPanel(QWidget):
-    """Settings tab allowing users to verify DjVuLibre tools, file conflict policy, and worker count."""
+    """Settings tab allowing users to configure DjVuLibre, PDF compression/JBIG2, conflict policy, and workers."""
 
     settings_changed = Signal(object)  # AppSettings
 
@@ -42,8 +45,19 @@ class SettingsPanel(QWidget):
         self._load_into_widgets(initial_settings)
 
     def _build_ui(self) -> None:
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 16, 16, 16)
+        root_lay = QVBoxLayout(self)
+        root_lay.setContentsMargins(16, 14, 16, 14)
+        root_lay.setSpacing(12)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
+
+        content = QWidget()
+        content.setStyleSheet("background: transparent;")
+        outer = QVBoxLayout(content)
+        outer.setContentsMargins(0, 0, 4, 0)
         outer.setSpacing(14)
 
         # Card 1: DjVuLibre Engine
@@ -99,7 +113,76 @@ class SettingsPanel(QWidget):
 
         outer.addWidget(eng_card)
 
-        # Card 2: Output & File Handling
+        # Card 2: PDF Compression & Optional JBIG2 Encoder
+        comp_card = QFrame()
+        comp_card.setObjectName("CardFrame")
+        comp_lay = QVBoxLayout(comp_card)
+        comp_lay.setContentsMargins(18, 16, 18, 16)
+        comp_lay.setSpacing(10)
+
+        lbl_comp_title = QLabel("PDF Compression & Optional JBIG2 Encoder")
+        lbl_comp_title.setObjectName("CardTitle")
+        comp_lay.addWidget(lbl_comp_title)
+
+        lbl_comp_desc = QLabel(
+            "Advanced compression preserves DjVu's 3-layer Mixed Raster Content (sharp 1-bit text masks "
+            "over compact backgrounds), uses JPEG 2000 (JPXDecode) when smaller than JPEG, and optionally "
+            "applies jbig2enc symbol dictionaries across bitonal pages."
+        )
+        lbl_comp_desc.setObjectName("SubtleText")
+        lbl_comp_desc.setWordWrap(True)
+        comp_lay.addWidget(lbl_comp_desc)
+
+        self.chk_preserve_mrc = QCheckBox(
+            "Reconstruct 3-layer MRC pages in PDF (sharp 1-bit text mask + downsampled background)"
+        )
+        comp_lay.addWidget(self.chk_preserve_mrc)
+
+        self.chk_use_jpx = QCheckBox(
+            "Allow JPEG 2000 (JPXDecode) for wavelet/continuous-tone layers when smaller than JPEG"
+        )
+        comp_lay.addWidget(self.chk_use_jpx)
+
+        self.chk_jbig2_symbols = QCheckBox(
+            "Use multi-page JBIG2 shared symbol dictionaries when jbig2enc is available (Match source stays lossless)"
+        )
+        comp_lay.addWidget(self.chk_jbig2_symbols)
+
+        jb2_row = QHBoxLayout()
+        jb2_row.setSpacing(8)
+        lbl_jb2 = QLabel("jbig2enc Binary:")
+        lbl_jb2.setFixedWidth(125)
+        jb2_row.addWidget(lbl_jb2)
+
+        self.txt_jbig2_path = QLineEdit()
+        self.txt_jbig2_path.setPlaceholderText("Optional — auto-detect jbig2.exe from PATH or tools/ folder...")
+        jb2_row.addWidget(self.txt_jbig2_path, 1)
+
+        btn_browse_jb2 = QPushButton("Browse...")
+        btn_browse_jb2.setObjectName("SecondaryButton")
+        btn_browse_jb2.clicked.connect(self._browse_jbig2_exe)
+        jb2_row.addWidget(btn_browse_jb2)
+
+        btn_detect_jb2 = QPushButton("Auto-Detect")
+        btn_detect_jb2.setObjectName("SecondaryButton")
+        btn_detect_jb2.clicked.connect(self._autodetect_jbig2)
+        jb2_row.addWidget(btn_detect_jb2)
+        comp_lay.addLayout(jb2_row)
+
+        jb2_st_row = QHBoxLayout()
+        jb2_st_row.setSpacing(10)
+        lbl_jb2_st = QLabel("JBIG2 Status:")
+        lbl_jb2_st.setFixedWidth(125)
+        jb2_st_row.addWidget(lbl_jb2_st)
+
+        self.lbl_jbig2_badge = QLabel("Checking...")
+        jb2_st_row.addWidget(self.lbl_jbig2_badge)
+        jb2_st_row.addStretch(1)
+        comp_lay.addLayout(jb2_st_row)
+
+        outer.addWidget(comp_card)
+
+        # Card 3: Output & File Handling
         out_card = QFrame()
         out_card.setObjectName("CardFrame")
         out_lay = QVBoxLayout(out_card)
@@ -146,7 +229,7 @@ class SettingsPanel(QWidget):
 
         outer.addWidget(out_card)
 
-        # Card 3: Performance & Preview Cache
+        # Card 4: Performance & Preview Cache
         perf_card = QFrame()
         perf_card.setObjectName("CardFrame")
         perf_lay = QVBoxLayout(perf_card)
@@ -192,8 +275,12 @@ class SettingsPanel(QWidget):
 
         perf_lay.addLayout(grid)
         outer.addWidget(perf_card)
+        outer.addStretch(1)
 
-        # Bottom Save Action Bar
+        scroll.setWidget(content)
+        root_lay.addWidget(scroll, 1)
+
+        # Bottom Save Action Bar (pinned outside scroll area so always visible)
         act_row = QHBoxLayout()
         self.lbl_saved_status = QLabel("")
         self.lbl_saved_status.setStyleSheet("color: #15803D; font-weight: 600;")
@@ -205,12 +292,15 @@ class SettingsPanel(QWidget):
         btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_apply.clicked.connect(self.apply_settings)
         act_row.addWidget(btn_apply)
-        outer.addLayout(act_row)
-
-        outer.addStretch(1)
+        root_lay.addLayout(act_row)
 
     def _load_into_widgets(self, s: AppSettings) -> None:
         self.txt_djvu_dir.setText(s.djvulibre_dir)
+        self.txt_jbig2_path.setText(s.jbig2_path)
+        self.chk_preserve_mrc.setChecked(s.preserve_mrc_layers)
+        self.chk_use_jpx.setChecked(s.use_jpeg2000)
+        self.chk_jbig2_symbols.setChecked(s.jbig2_symbol_mode)
+
         self.chk_alongside.setChecked(s.save_alongside_source)
         self.txt_default_out.setText(s.default_output_folder)
         self.txt_default_out.setEnabled(not s.save_alongside_source)
@@ -223,6 +313,7 @@ class SettingsPanel(QWidget):
         self.spin_threads.setValue(s.worker_threads)
         self.spin_cache.setValue(s.thumbnail_cache_size)
         self._refresh_engine_badge(s.djvulibre_dir)
+        self._refresh_jbig2_badge(s.jbig2_path, s.djvulibre_dir)
 
     def _on_alongside_toggled(self, checked: bool) -> None:
         self.txt_default_out.setEnabled(not checked)
@@ -237,14 +328,37 @@ class SettingsPanel(QWidget):
         if chosen:
             self.txt_djvu_dir.setText(chosen)
             self._refresh_engine_badge(chosen)
+            self._refresh_jbig2_badge(self.txt_jbig2_path.text(), chosen)
 
     def _autodetect_djvu(self) -> None:
         detected = find_djvulibre_dir("")
         if detected:
             self.txt_djvu_dir.setText(str(detected))
             self._refresh_engine_badge(str(detected))
+            self._refresh_jbig2_badge(self.txt_jbig2_path.text(), str(detected))
         else:
             self._refresh_engine_badge("")
+
+    def _browse_jbig2_exe(self) -> None:
+        exe_filter = "JBIG2 Encoder (jbig2.exe);;Executables (*.exe);;All Files (*.*)" if os.name == "nt" else "All Files (*)"
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select jbig2enc Executable (jbig2.exe)",
+            self.txt_jbig2_path.text() or r"C:\Program Files",
+            exe_filter,
+        )
+        if chosen:
+            self.txt_jbig2_path.setText(chosen)
+            self._refresh_jbig2_badge(chosen, self.txt_djvu_dir.text())
+
+    def _autodetect_jbig2(self) -> None:
+        djvu_d = find_djvulibre_dir(self.txt_djvu_dir.text().strip())
+        detected = find_jbig2_exe("", extra_dirs=(djvu_d,))
+        if detected:
+            self.txt_jbig2_path.setText(str(detected))
+            self._refresh_jbig2_badge(str(detected), self.txt_djvu_dir.text())
+        else:
+            self._refresh_jbig2_badge("", self.txt_djvu_dir.text())
 
     def _browse_default_out(self) -> None:
         chosen = QFileDialog.getExistingDirectory(
@@ -271,18 +385,43 @@ class SettingsPanel(QWidget):
                 "background: #FEE2E2; color: #B91C1C;"
             )
 
+    def _refresh_jbig2_badge(self, preferred_jb2: str, preferred_djvu: str = "") -> None:
+        djvu_d = find_djvulibre_dir(preferred_djvu.strip())
+        resolved = find_jbig2_exe(preferred_jb2.strip(), extra_dirs=(djvu_d,))
+        if resolved:
+            ver = get_jbig2_version(resolved)
+            self.lbl_jbig2_badge.setText(f"Ready — {ver} ({resolved})")
+            self.lbl_jbig2_badge.setStyleSheet(
+                "font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 10px; "
+                "background: #DCFCE7; color: #15803D;"
+            )
+        else:
+            self.lbl_jbig2_badge.setText(
+                "Optional — Not detected (using built-in lossless CCITT Group 4)"
+            )
+            self.lbl_jbig2_badge.setStyleSheet(
+                "font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 10px; "
+                "background: #F1F5F9; color: #475569;"
+            )
+
     def apply_settings(self) -> None:
         cp_val = str(self.cmb_conflict.currentData() or ConflictPolicy.RENAME.value)
         updated = AppSettings(
             djvulibre_dir=self.txt_djvu_dir.text().strip(),
+            jbig2_path=self.txt_jbig2_path.text().strip(),
             default_output_folder=self.txt_default_out.text().strip(),
             save_alongside_source=self.chk_alongside.isChecked(),
             conflict_policy=ConflictPolicy(cp_val),
             worker_threads=self.spin_threads.value(),
             thumbnail_cache_size=self.spin_cache.value(),
+            preserve_mrc_layers=self.chk_preserve_mrc.isChecked(),
+            use_jpeg2000=self.chk_use_jpx.isChecked(),
+            jbig2_symbol_mode=self.chk_jbig2_symbols.isChecked(),
         )
         self._settings = updated
         self.engine.set_djvulibre_dir(updated.djvulibre_dir)
+        self.engine.set_jbig2_path(updated.jbig2_path)
         self._refresh_engine_badge(updated.djvulibre_dir)
+        self._refresh_jbig2_badge(updated.jbig2_path, updated.djvulibre_dir)
         self.lbl_saved_status.setText("✓ Settings saved")
         self.settings_changed.emit(updated)
