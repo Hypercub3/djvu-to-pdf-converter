@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QItemSelectionModel, QThreadPool, QTimer, Qt, QUrl
+from PySide6.QtCore import QItemSelectionModel, QThreadPool, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -125,6 +125,81 @@ def create_app_icon() -> QIcon:
     return QIcon(pix)
 
 
+class _CollapsedPreviewRail(QFrame):
+    """Narrow clickable vertical side-rail shown on the right edge when 'Selected File' is collapsed."""
+
+    expand_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._filename: str = ""
+        self._hovered: bool = False
+        self.setFixedWidth(32)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click to expand the Selected File panel")
+
+    def set_selected_filename(self, name: str) -> None:
+        if self._filename != name:
+            self._filename = name
+            self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.expand_requested.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        bg = QColor("#EFF6FF") if self._hovered else QColor("#FFFFFF")
+        border = QColor("#93C5FD") if self._hovered else QColor("#DCE3EE")
+        p.setPen(border)
+        p.setBrush(bg)
+        p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 7.0, 7.0)
+
+        # Top expand chevron badge («)
+        f_icon = QFont("Segoe UI", 11, QFont.Weight.Bold)
+        p.setFont(f_icon)
+        p.setPen(QColor("#1967D2") if self._hovered else QColor("#334155"))
+        p.drawText(0, 10, self.width(), 24, Qt.AlignmentFlag.AlignCenter, "«")
+
+        # Vertical rotated label ("Selected File — filename")
+        p.save()
+        p.translate(self.width() / 2.0 - 4.0, 44.0)
+        p.rotate(90.0)
+        avail_len = max(40, self.height() - 62)
+
+        f_title = QFont("Segoe UI", 9, QFont.Weight.Bold)
+        p.setFont(f_title)
+        p.setPen(QColor("#1967D2") if self._hovered else QColor("#0F172A"))
+        base_txt = "Selected File"
+        title_w = p.fontMetrics().horizontalAdvance(base_txt)
+        p.drawText(0, 0, base_txt)
+
+        if self._filename and avail_len > title_w + 30:
+            f_sub = QFont("Segoe UI", 9, QFont.Weight.Normal)
+            p.setFont(f_sub)
+            p.setPen(QColor("#475569"))
+            rem = avail_len - title_w - 14
+            elided = p.fontMetrics().elidedText(f"  •  {self._filename}", Qt.TextElideMode.ElideMiddle, rem)
+            p.drawText(title_w, 0, elided)
+        p.restore()
+        p.end()
+
+
 class MainWindow(QMainWindow):
     """Primary desktop window coordinating the Queue, Options, Preview Inspector, and Results."""
 
@@ -220,7 +295,7 @@ class MainWindow(QMainWindow):
         self.btn_engine_alert.setVisible(False)
         top_lay.addWidget(self.btn_engine_alert)
 
-        self.btn_toggle_preview = QPushButton("Hide Preview ▸")
+        self.btn_toggle_preview = QPushButton("Hide Selected File »")
         self.btn_toggle_preview.setObjectName("IconNavButton")
         self.btn_toggle_preview.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_preview.setToolTip("Collapse or expand the Selected File preview panel")
@@ -236,14 +311,16 @@ class MainWindow(QMainWindow):
 
         # Page 0: Batch Convert Workspace (Full Vertical Height)
         batch_page = QWidget()
-        batch_lay = QVBoxLayout(batch_page)
+        batch_lay = QHBoxLayout(batch_page)
         batch_lay.setContentsMargins(14, 12, 14, 12)
-        batch_lay.setSpacing(10)
+        batch_lay.setSpacing(8)
 
         # Horizontal Split: Left (Queue + Conversion Options) | Right (Selected File Preview)
         self.h_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.h_splitter.setHandleWidth(10)
-        self.h_splitter.setChildrenCollapsible(False)
+        self.h_splitter.setHandleWidth(9)
+        self.h_splitter.setStyleSheet(
+            "QSplitter::handle:horizontal:hover { background-color: #CBD5E1; border-radius: 3px; }"
+        )
 
         left_col = QWidget()
         left_lay = QVBoxLayout(left_col)
@@ -259,12 +336,22 @@ class MainWindow(QMainWindow):
             engine=self.engine,
             cache_limit=self.settings.thumbnail_cache_size,
         )
+        self.preview_panel.collapse_requested.connect(lambda: self._set_preview_collapsed(True))
         self.h_splitter.addWidget(self.preview_panel)
+        self.h_splitter.setCollapsible(0, False)
+        self.h_splitter.setCollapsible(1, True)
         self.h_splitter.setStretchFactor(0, 65)
         self.h_splitter.setStretchFactor(1, 35)
         self.h_splitter.setSizes([885, 455])
+        self.h_splitter.splitterMoved.connect(self._on_h_splitter_moved)
 
         batch_lay.addWidget(self.h_splitter, 1)
+
+        self.preview_collapsed_rail = _CollapsedPreviewRail()
+        self.preview_collapsed_rail.expand_requested.connect(lambda: self._set_preview_collapsed(False))
+        self.preview_collapsed_rail.setVisible(False)
+        batch_lay.addWidget(self.preview_collapsed_rail, 0)
+
         self.main_stack.addWidget(batch_page)
 
         # Page 1: Dedicated Full-Height Results Tab
@@ -803,20 +890,37 @@ class MainWindow(QMainWindow):
             self.btn_toggle_preview.setVisible(idx == 0)
 
     def _toggle_preview_panel(self) -> None:
-        if self.preview_panel.isVisible():
+        is_currently_collapsed = not self.preview_panel.isVisible()
+        self._set_preview_collapsed(not is_currently_collapsed)
+
+    def _set_preview_collapsed(self, collapsed: bool) -> None:
+        if collapsed:
             sizes = self.h_splitter.sizes()
-            if len(sizes) == 2 and sizes[1] > 80:
+            if len(sizes) == 2 and sizes[1] > 120:
                 self._saved_h_splitter_sizes = list(sizes)
             self.preview_panel.setVisible(False)
-            self.btn_toggle_preview.setText("◂ Show Preview")
+            self.preview_collapsed_rail.setVisible(True)
+            self.btn_toggle_preview.setText("« Show Selected File")
         else:
+            self.preview_collapsed_rail.setVisible(False)
             self.preview_panel.setVisible(True)
             total_w = max(900, self.h_splitter.width())
             s0, s1 = self._saved_h_splitter_sizes
             ratio_right = max(0.24, min(0.55, s1 / float(max(1, s0 + s1))))
-            right_w = int(round(total_w * ratio_right))
-            self.h_splitter.setSizes([total_w - right_w, right_w])
-            self.btn_toggle_preview.setText("Hide Preview ▸")
+            right_w = max(300, int(round(total_w * ratio_right)))
+            self.h_splitter.setSizes([max(400, total_w - right_w), right_w])
+            self.btn_toggle_preview.setText("Hide Selected File »")
+
+    def _on_h_splitter_moved(self, _pos: int, _index: int) -> None:
+        sizes = self.h_splitter.sizes()
+        if len(sizes) == 2:
+            if sizes[1] == 0 and self.preview_panel.isVisible():
+                # User dragged the splitter all the way right to collapse it
+                self.preview_panel.setVisible(False)
+                self.preview_collapsed_rail.setVisible(True)
+                self.btn_toggle_preview.setText("« Show Selected File")
+            elif sizes[1] > 120:
+                self._saved_h_splitter_sizes = list(sizes)
 
     def _refresh_engine_warning(self) -> None:
         self.btn_engine_alert.setVisible(not self.engine.is_available())
@@ -2198,8 +2302,10 @@ class MainWindow(QMainWindow):
             self.preview_panel.set_queue_item(
                 self.items[prev_row], self.options_for_item(self.items[prev_row])
             )
+            self.preview_collapsed_rail.set_selected_filename(self.items[prev_row].filename)
         else:
             self.preview_panel.set_queue_item(None, self.current_conversion_options())
+            self.preview_collapsed_rail.set_selected_filename("")
         self._refresh_live_impact_panel()
 
     def _on_results_selection_changed(self) -> None:

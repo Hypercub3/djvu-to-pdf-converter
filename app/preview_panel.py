@@ -314,6 +314,8 @@ class VirtualThumbnailGrid(QAbstractScrollArea):
 class PreviewPanel(QFrame):
     """Right-hand 'Selected File' inspector card with Pages, Bookmarks, and Text sub-tabs."""
 
+    collapse_requested = Signal()
+
     def __init__(
         self,
         engine: DjVuEngine,
@@ -353,10 +355,28 @@ class PreviewPanel(QFrame):
         root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(8)
 
-        # Header
+        # Header row with inline Collapse button
+        hdr_top = QHBoxLayout()
+        hdr_top.setContentsMargins(0, 0, 0, 0)
+        hdr_top.setSpacing(6)
+
         lbl_section = QLabel("Selected File")
         lbl_section.setObjectName("CardTitle")
-        root.addWidget(lbl_section)
+        hdr_top.addWidget(lbl_section)
+        hdr_top.addStretch(1)
+
+        self.btn_collapse = QPushButton("Collapse »")
+        self.btn_collapse.setObjectName("IconNavButton")
+        self.btn_collapse.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_collapse.setToolTip("Collapse the Selected File panel to save horizontal space")
+        self.btn_collapse.setStyleSheet(
+            "QPushButton { background: #F8FAFC; color: #475569; border: 1px solid #CBD5E1; "
+            "border-radius: 5px; padding: 2px 8px; font-size: 11px; font-weight: 600; }"
+            "QPushButton:hover { background: #E2E8F0; color: #0F172A; border-color: #94A3B8; }"
+        )
+        self.btn_collapse.clicked.connect(self.collapse_requested.emit)
+        hdr_top.addWidget(self.btn_collapse)
+        root.addLayout(hdr_top)
 
         self.lbl_filename = QLabel("No file selected")
         self.lbl_filename.setObjectName("SelectedFileName")
