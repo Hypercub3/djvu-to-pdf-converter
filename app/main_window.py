@@ -64,7 +64,6 @@ from .delegates import (
     CheckboxCellDelegate,
     CheckableHeaderView,
     PillBadgeDelegate,
-    ProgressCellDelegate,
     StatusIconDelegate,
 )
 from .djvu_engine import DjVuEngine
@@ -150,6 +149,7 @@ class MainWindow(QMainWindow):
         self.items: List[QueueItem] = []
         self._item_by_id: Dict[str, QueueItem] = {}
         self._copied_override_profile: Optional[OutputProfile] = None
+        self._saved_h_splitter_sizes: List[int] = [885, 455]
 
         self._inspect_pool = QThreadPool(self)
         self._inspect_pool.setMaxThreadCount(3)
@@ -189,7 +189,7 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # --- Top Navigation Bar (Batch Convert | Settings) ---
+        # --- Top Navigation Bar (Batch Convert | Results | Settings) ---
         top_bar = QFrame()
         top_bar.setObjectName("TopNavBar")
         top_lay = QHBoxLayout(top_bar)
@@ -197,8 +197,9 @@ class MainWindow(QMainWindow):
         top_lay.setSpacing(6)
 
         self.btn_nav_batch = QPushButton("Batch Convert")
+        self.btn_nav_results = QPushButton("Results")
         self.btn_nav_settings = QPushButton("Settings")
-        self._nav_buttons = [self.btn_nav_batch, self.btn_nav_settings]
+        self._nav_buttons = [self.btn_nav_batch, self.btn_nav_results, self.btn_nav_settings]
         self._nav_group = QButtonGroup(self)
 
         for idx, btn in enumerate(self._nav_buttons):
@@ -215,9 +216,16 @@ class MainWindow(QMainWindow):
             "border-radius: 5px; padding: 4px 10px; font-size: 12px; font-weight: 600;"
         )
         self.btn_engine_alert.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_engine_alert.clicked.connect(lambda: self._switch_top_tab(1))
+        self.btn_engine_alert.clicked.connect(lambda: self._switch_top_tab(2))
         self.btn_engine_alert.setVisible(False)
         top_lay.addWidget(self.btn_engine_alert)
+
+        self.btn_toggle_preview = QPushButton("Hide Preview ▸")
+        self.btn_toggle_preview.setObjectName("IconNavButton")
+        self.btn_toggle_preview.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle_preview.setToolTip("Collapse or expand the Selected File preview panel")
+        self.btn_toggle_preview.clicked.connect(self._toggle_preview_panel)
+        top_lay.addWidget(self.btn_toggle_preview)
 
         self._nav_group.idClicked.connect(self._switch_top_tab)
         root_layout.addWidget(top_bar)
@@ -226,17 +234,13 @@ class MainWindow(QMainWindow):
         self.main_stack = QStackedWidget()
         root_layout.addWidget(self.main_stack, 1)
 
-        # Page 0: Batch Convert Workspace
+        # Page 0: Batch Convert Workspace (Full Vertical Height)
         batch_page = QWidget()
         batch_lay = QVBoxLayout(batch_page)
         batch_lay.setContentsMargins(14, 12, 14, 12)
         batch_lay.setSpacing(10)
 
-        self.v_splitter = QSplitter(Qt.Orientation.Vertical)
-        self.v_splitter.setHandleWidth(8)
-        self.v_splitter.setChildrenCollapsible(False)
-
-        # Upper Horizontal Split: Left (Queue + Conversion Options) | Right (Selected File Preview)
+        # Horizontal Split: Left (Queue + Conversion Options) | Right (Selected File Preview)
         self.h_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.h_splitter.setHandleWidth(10)
         self.h_splitter.setChildrenCollapsible(False)
@@ -246,7 +250,7 @@ class MainWindow(QMainWindow):
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.setSpacing(10)
 
-        left_lay.addWidget(self._build_queue_card(), 3)
+        left_lay.addWidget(self._build_queue_card(), 1)
         left_lay.addWidget(self._build_options_card(), 0)
 
         self.h_splitter.addWidget(left_col)
@@ -260,16 +264,18 @@ class MainWindow(QMainWindow):
         self.h_splitter.setStretchFactor(1, 35)
         self.h_splitter.setSizes([885, 455])
 
-        self.v_splitter.addWidget(self.h_splitter)
-        self.v_splitter.addWidget(self._build_results_card())
-        self.v_splitter.setStretchFactor(0, 72)
-        self.v_splitter.setStretchFactor(1, 28)
-        self.v_splitter.setSizes([595, 235])
-
-        batch_lay.addWidget(self.v_splitter, 1)
+        batch_lay.addWidget(self.h_splitter, 1)
         self.main_stack.addWidget(batch_page)
 
-        # Page 1: Settings Tab
+        # Page 1: Dedicated Full-Height Results Tab
+        results_page = QWidget()
+        results_lay = QVBoxLayout(results_page)
+        results_lay.setContentsMargins(14, 12, 14, 12)
+        results_lay.setSpacing(0)
+        results_lay.addWidget(self._build_results_card(), 1)
+        self.main_stack.addWidget(results_page)
+
+        # Page 2: Settings Tab
         self.settings_panel = SettingsPanel(self.engine, self.settings)
         self.settings_panel.settings_changed.connect(self._on_settings_updated)
         self.main_stack.addWidget(self.settings_panel)
@@ -319,10 +325,10 @@ class MainWindow(QMainWindow):
 
         lay.addLayout(toolbar)
 
-        # Queue Table (9 columns with incoming file Page Size, Color, and DPI)
-        self.tbl_queue = QTableWidget(0, 9)
+        # Queue Table (8 columns with combined Status + inline active progress)
+        self.tbl_queue = QTableWidget(0, 8)
         self.tbl_queue.setHorizontalHeaderLabels(
-            ["", "File (DjVu)", "Pages", "Page Size", "Color", "DPI", "Est. Size", "Progress", "Status"]
+            ["", "File (DjVu)", "Pages", "Page Size", "Color", "DPI", "Est. Size", "Status"]
         )
         self.queue_header = CheckableHeaderView(self.tbl_queue)
         self.tbl_queue.setHorizontalHeader(self.queue_header)
@@ -334,19 +340,17 @@ class MainWindow(QMainWindow):
         self.tbl_queue.setColumnWidth(0, 34)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(2, 50)
+        self.tbl_queue.setColumnWidth(2, 52)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(3, 88)
+        self.tbl_queue.setColumnWidth(3, 96)
         hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(4, 104)
+        self.tbl_queue.setColumnWidth(4, 134)
         hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(5, 48)
+        self.tbl_queue.setColumnWidth(5, 50)
         hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(6, 76)
+        self.tbl_queue.setColumnWidth(6, 78)
         hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
-        self.tbl_queue.setColumnWidth(7, 102)
-        hdr.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
-        self.tbl_queue.setColumnWidth(8, 98)
+        self.tbl_queue.setColumnWidth(7, 134)
         hdr.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         for right_col in (2, 5, 6):
             hi = self.tbl_queue.horizontalHeaderItem(right_col)
@@ -372,11 +376,8 @@ class MainWindow(QMainWindow):
         self.chk_delegate.toggled.connect(self._on_row_checkbox_toggled)
         self.tbl_queue.setItemDelegateForColumn(0, self.chk_delegate)
 
-        self.prog_delegate = ProgressCellDelegate(self.tbl_queue)
-        self.tbl_queue.setItemDelegateForColumn(7, self.prog_delegate)
-
         self.queue_status_delegate = StatusIconDelegate(self.tbl_queue, anim_provider=self._get_anim_angle)
-        self.tbl_queue.setItemDelegateForColumn(8, self.queue_status_delegate)
+        self.tbl_queue.setItemDelegateForColumn(7, self.queue_status_delegate)
 
         self.tbl_queue.itemSelectionChanged.connect(self._on_queue_selection_changed)
         lay.addWidget(self.tbl_queue, 1)
@@ -733,7 +734,7 @@ class MainWindow(QMainWindow):
         )
         rh = self.tbl_results.horizontalHeader()
         rh.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.tbl_results.setColumnWidth(0, 250)
+        self.tbl_results.setColumnWidth(0, 320)
         rh.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         self.tbl_results.setColumnWidth(1, 145)
         rh.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
@@ -798,6 +799,24 @@ class MainWindow(QMainWindow):
             btn.setProperty("active", "true" if i == idx else "false")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        if hasattr(self, "btn_toggle_preview"):
+            self.btn_toggle_preview.setVisible(idx == 0)
+
+    def _toggle_preview_panel(self) -> None:
+        if self.preview_panel.isVisible():
+            sizes = self.h_splitter.sizes()
+            if len(sizes) == 2 and sizes[1] > 80:
+                self._saved_h_splitter_sizes = list(sizes)
+            self.preview_panel.setVisible(False)
+            self.btn_toggle_preview.setText("◂ Show Preview")
+        else:
+            self.preview_panel.setVisible(True)
+            total_w = max(900, self.h_splitter.width())
+            s0, s1 = self._saved_h_splitter_sizes
+            ratio_right = max(0.24, min(0.55, s1 / float(max(1, s0 + s1))))
+            right_w = int(round(total_w * ratio_right))
+            self.h_splitter.setSizes([total_w - right_w, right_w])
+            self.btn_toggle_preview.setText("Hide Preview ▸")
 
     def _refresh_engine_warning(self) -> None:
         self.btn_engine_alert.setVisible(not self.engine.is_available())
@@ -1988,7 +2007,7 @@ class MainWindow(QMainWindow):
         self.tbl_queue.insertRow(row)
         self.tbl_results.insertRow(row)
 
-        for col in range(9):
+        for col in range(8):
             q_cell = QTableWidgetItem()
             if col in (2, 5, 6):
                 q_cell.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -2081,12 +2100,9 @@ class MainWindow(QMainWindow):
             c6.setToolTip("")
 
         c7 = self.tbl_queue.item(row, 7)
-        c7.setData(ROLE_PROGRESS, item.progress)
+        c7.setText(item.status.display_text)
         c7.setData(ROLE_STATUS, item.status.value)
-
-        c8 = self.tbl_queue.item(row, 8)
-        c8.setText(item.status.display_text)
-        c8.setData(ROLE_STATUS, item.status.value)
+        c7.setData(ROLE_PROGRESS, item.progress)
 
         # --- Results Table ---
         r0 = self.tbl_results.item(row, 0)
@@ -2451,11 +2467,20 @@ class MainWindow(QMainWindow):
                     f"Overall Progress: {pct}% ({completed_checked} of {len(valid_checked)} files)"
                 )
 
-        # Results Header Counters & Bottom Summary Banner
+        # Results Header Counters, Top Nav Badge & Bottom Summary Banner
         n_completed = sum(1 for it in self.items if it.status == QueueStatus.COMPLETED)
         n_in_prog = sum(1 for it in self.items if it.status in (QueueStatus.CONVERTING, QueueStatus.PAUSED))
         n_queued = sum(1 for it in self.items if it.status in (QueueStatus.QUEUED, QueueStatus.INSPECTING))
         n_failed = sum(1 for it in self.items if it.status == QueueStatus.FAILED)
+
+        if n_completed > 0 and n_failed > 0:
+            self.btn_nav_results.setText(f"Results ({n_completed} • {n_failed} ⚠)")
+        elif n_completed > 0:
+            self.btn_nav_results.setText(f"Results ({n_completed})")
+        elif n_failed > 0:
+            self.btn_nav_results.setText(f"Results ({n_failed} ⚠)")
+        else:
+            self.btn_nav_results.setText("Results")
 
         counts_str = f"Completed: {n_completed}   |   In progress: {n_in_prog}   |   Queued: {n_queued}"
         if n_failed > 0:
@@ -2529,7 +2554,7 @@ class MainWindow(QMainWindow):
                 "DjVuLibre Required",
                 "DjVuLibre utilities were not found. Please open the Settings tab to configure DjVuLibre.",
             )
-            self._switch_top_tab(1)
+            self._switch_top_tab(2)
             return
 
         opts = self.current_conversion_options()

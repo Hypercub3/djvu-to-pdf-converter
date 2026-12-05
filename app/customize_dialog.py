@@ -67,14 +67,14 @@ def _make_section_card(title: str, subtitle: str = "") -> tuple[QFrame, QVBoxLay
     card = QFrame()
     card.setObjectName("CardFrame")
     lay = QVBoxLayout(card)
-    lay.setContentsMargins(14, 12, 14, 12)
-    lay.setSpacing(8)
+    lay.setContentsMargins(14, 9, 14, 9)
+    lay.setSpacing(6)
     lbl = QLabel(title)
     lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #0F172A;")
     lay.addWidget(lbl)
     if subtitle:
         sub = QLabel(subtitle)
-        sub.setObjectName("SubtleText")
+        sub.setStyleSheet("font-size: 11.5px; color: #64748B;")
         sub.setWordWrap(True)
         lay.addWidget(sub)
     return card, lay
@@ -116,8 +116,8 @@ class OutputCustomizationDialog(QDialog):
             self.setWindowTitle(f"Customize Output for {per_file_name}")
         else:
             self.setWindowTitle("Customize Output Format & Profiles")
-        self.resize(840, 680)
-        self.setMinimumSize(740, 560)
+        self.resize(980, 800)
+        self.setMinimumSize(820, 620)
 
         self._build_ui()
         self._populate_profile_combo(select_id=self._working_profile.id)
@@ -254,8 +254,8 @@ class OutputCustomizationDialog(QDialog):
     def _build_tab_color(self) -> QScrollArea:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(12)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(9)
 
         # Card: Color Mode & Black & White Conversion
         c1, c1_lay = _make_section_card(
@@ -371,21 +371,38 @@ class OutputCustomizationDialog(QDialog):
     def _build_tab_compression(self) -> QScrollArea:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(12)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(9)
 
         c1, c1_lay = _make_section_card(
-            "Base Quality & Output Resolution",
-            "Choose a base quality preset, manually set output resolution by Target DPI or Scale % of source, or cap maximum layer DPI.",
+            "Base Quality, Output Resolution & Size Target",
+            "Choose a base quality preset, set Target DPI or Scale %, cap layer DPIs, or set an automatic PDF size ceiling.",
         )
         form1 = QFormLayout()
-        form1.setSpacing(9)
+        form1.setSpacing(7)
 
+        q_cap_row = QHBoxLayout()
+        q_cap_row.setSpacing(14)
         self.cmb_quality = QComboBox()
         for q in QualityPreset:
             self.cmb_quality.addItem(q.label, q.value)
         self.cmb_quality.currentIndexChanged.connect(self._on_any_widget_changed)
-        form1.addRow("Quality Preset:", self.cmb_quality)
+        q_cap_row.addWidget(self.cmb_quality, 1)
+
+        q_cap_row.addWidget(QLabel("Target Max Size per PDF:"))
+        self.spn_target_mb = QDoubleSpinBox()
+        self.spn_target_mb.setRange(0.0, 2000.0)
+        self.spn_target_mb.setDecimals(1)
+        self.spn_target_mb.setSingleStep(5.0)
+        self.spn_target_mb.setSpecialValueText("Disabled (No Cap)")
+        self.spn_target_mb.setSuffix(" MB")
+        self.spn_target_mb.setMinimumWidth(165)
+        self.spn_target_mb.setToolTip(
+            "Optionally cap output PDF size (e.g. 25 MB for email); auto-steps down DPI and quality when needed"
+        )
+        self.spn_target_mb.valueChanged.connect(self._on_any_widget_changed)
+        q_cap_row.addWidget(self.spn_target_mb)
+        form1.addRow("Quality Preset:", q_cap_row)
 
         res_row = QHBoxLayout()
         res_row.setSpacing(10)
@@ -451,10 +468,10 @@ class OutputCustomizationDialog(QDialog):
 
         c2, c2_lay = _make_section_card(
             "Continuous-Tone & Bitonal Codecs",
-            "Choose specific PDF image compression filters or leave on Auto to let the engine pick the smallest stream.",
+            "Select PDF image compression filters or keep Auto to pick the smallest stream per page.",
         )
         form2 = QFormLayout()
-        form2.setSpacing(9)
+        form2.setSpacing(7)
 
         self.cmb_cont_codec = QComboBox()
         for cc in ContinuousCodec:
@@ -513,12 +530,9 @@ class OutputCustomizationDialog(QDialog):
         c2_lay.addLayout(form2)
         lay.addWidget(c2)
 
-        # Card: PDF Compression & Optional JBIG2 Encoder (moved from Settings tab into Profiles)
         c_adv, c_adv_lay = _make_section_card(
-            "PDF Compression & Optional JBIG2 Encoder",
-            "Advanced compression preserves DjVu's 3-layer Mixed Raster Content (sharp 1-bit text masks "
-            "over compact backgrounds), uses JPEG 2000 (JPXDecode) when smaller than JPEG, and optionally "
-            "applies jbig2enc symbol dictionaries across bitonal pages.",
+            "MRC Reconstruction & Optional JBIG2 Encoder",
+            "Preserve 3-layer MRC sharp masks, JPEG 2000 wavelets, and optional jbig2enc multi-page symbol dictionaries.",
         )
 
         self.chk_preserve_mrc = QCheckBox(
@@ -542,7 +556,6 @@ class OutputCustomizationDialog(QDialog):
         jb2_row = QHBoxLayout()
         jb2_row.setSpacing(8)
         lbl_jb2 = QLabel("jbig2enc Binary:")
-        lbl_jb2.setFixedWidth(115)
         jb2_row.addWidget(lbl_jb2)
 
         self.txt_jbig2_path = QLineEdit()
@@ -559,40 +572,12 @@ class OutputCustomizationDialog(QDialog):
         btn_detect_jb2.setObjectName("SecondaryButton")
         btn_detect_jb2.clicked.connect(self._autodetect_jbig2)
         jb2_row.addWidget(btn_detect_jb2)
-        c_adv_lay.addLayout(jb2_row)
-
-        jb2_st_row = QHBoxLayout()
-        jb2_st_row.setSpacing(10)
-        lbl_jb2_st = QLabel("JBIG2 Status:")
-        lbl_jb2_st.setFixedWidth(115)
-        jb2_st_row.addWidget(lbl_jb2_st)
 
         self.lbl_jbig2_badge = QLabel("Checking...")
-        jb2_st_row.addWidget(self.lbl_jbig2_badge)
-        jb2_st_row.addStretch(1)
-        c_adv_lay.addLayout(jb2_st_row)
+        jb2_row.addWidget(self.lbl_jbig2_badge)
+        c_adv_lay.addLayout(jb2_row)
 
         lay.addWidget(c_adv)
-
-        c3, c3_lay = _make_section_card(
-            "Target File Size Auto-Tuning",
-            "Optionally specify a maximum target PDF size (e.g. 25 MB for email or Kindle). The engine will automatically step down DPI and quality when needed.",
-        )
-        t_row = QHBoxLayout()
-        self.spn_target_mb = QDoubleSpinBox()
-        self.spn_target_mb.setRange(0.0, 2000.0)
-        self.spn_target_mb.setDecimals(1)
-        self.spn_target_mb.setSingleStep(5.0)
-        self.spn_target_mb.setSpecialValueText("Disabled (No Size Cap)")
-        self.spn_target_mb.setSuffix(" MB")
-        self.spn_target_mb.setMinimumWidth(180)
-        self.spn_target_mb.valueChanged.connect(self._on_any_widget_changed)
-        t_row.addWidget(QLabel("Target Max Size per PDF:"))
-        t_row.addWidget(self.spn_target_mb)
-        t_row.addStretch(1)
-        c3_lay.addLayout(t_row)
-        lay.addWidget(c3)
-
         lay.addStretch(1)
         return _wrap_scroll(page)
 
@@ -600,8 +585,8 @@ class OutputCustomizationDialog(QDialog):
     def _build_tab_layout(self) -> QScrollArea:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(12)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(9)
 
         c1, c1_lay = _make_section_card(
             "Page Size Normalization & Margins",
@@ -718,8 +703,8 @@ class OutputCustomizationDialog(QDialog):
     def _build_tab_pdf_security(self) -> QScrollArea:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(12)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(9)
 
         c1, c1_lay = _make_section_card(
             "PDF Standard, Compatibility & Viewer Behavior",
@@ -861,8 +846,8 @@ class OutputCustomizationDialog(QDialog):
     def _build_tab_format_naming(self) -> QScrollArea:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(12)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(9)
 
         c1, c1_lay = _make_section_card(
             "Target Output File Format",

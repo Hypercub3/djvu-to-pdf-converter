@@ -251,11 +251,37 @@ class StatusIconDelegate(QStyledItemDelegate):
                 painter.drawLine(QPointF(cx, cy), QPointF(cx + 2.6, cy + 1.4))
 
         txt_rect = QRectF(r.left() + 23.0, r.top(), max(20.0, r.width() - 23.0), r.height())
-        font = QFont(option.font)
-        painter.setFont(font)
-        painter.setPen(QColor("#0F172A") if status_raw != QueueStatus.FAILED.value else QColor("#B91C1C"))
-        elided = painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideMiddle, int(txt_rect.width()))
-        painter.drawText(txt_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+        if not is_results and status_raw in (QueueStatus.CONVERTING.value, QueueStatus.PAUSED.value):
+            pct = max(0, min(100, int(index.data(ROLE_PROGRESS) or 0)))
+            pct_w = 34.0
+            bar_w = max(24.0, txt_rect.width() - pct_w - 6.0)
+            bar_h = 8.0
+            bar_y = txt_rect.center().y() - bar_h / 2.0
+
+            track = QRectF(txt_rect.left(), bar_y, bar_w, bar_h)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#E2E8F0"))
+            painter.drawRoundedRect(track, 4.0, 4.0)
+
+            if pct > 0:
+                fill_w = max(bar_h, min(bar_w, bar_w * (pct / 100.0)))
+                fill_col = QColor("#D97706") if status_raw == QueueStatus.PAUSED.value else QColor("#1967D2")
+                painter.setBrush(fill_col)
+                painter.drawRoundedRect(QRectF(txt_rect.left(), bar_y, fill_w, bar_h), 4.0, 4.0)
+
+            pct_rect = QRectF(txt_rect.right() - pct_w, txt_rect.top(), pct_w, txt_rect.height())
+            p_font = QFont(option.font)
+            p_font.setPointSize(9)
+            p_font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(p_font)
+            painter.setPen(QColor("#B45309") if status_raw == QueueStatus.PAUSED.value else QColor("#0F172A"))
+            painter.drawText(pct_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{pct}%")
+        else:
+            font = QFont(option.font)
+            painter.setFont(font)
+            painter.setPen(QColor("#0F172A") if status_raw != QueueStatus.FAILED.value else QColor("#B91C1C"))
+            elided = painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideMiddle, int(txt_rect.width()))
+            painter.drawText(txt_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
 
         painter.restore()
 
