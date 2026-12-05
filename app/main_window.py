@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QFont,
+    QFontMetrics,
     QIcon,
     QKeySequence,
     QPainter,
@@ -186,10 +187,11 @@ class _CollapsibleSplitter(QSplitter):
         handle = _CollapsibleSplitterHandle(self.orientation(), self)
         handle.double_clicked.connect(self.handle_double_clicked.emit)
         return handle
-
-
 class MainWindow(QMainWindow):
     """Primary desktop window coordinating the Queue, Options, Preview Inspector, and Results."""
+
+    DEFAULT_QUEUE_COL_WIDTHS = (34, 340, 56, 98, 138, 54, 82, 134)
+    DEFAULT_RESULTS_COL_WIDTHS = (320, 145, 105, 145, 160, 420)
 
     def __init__(self) -> None:
         super().__init__()
@@ -322,7 +324,6 @@ class MainWindow(QMainWindow):
             engine=self.engine,
             cache_limit=self.settings.thumbnail_cache_size,
         )
-        self.preview_panel.collapse_requested.connect(lambda: self._set_preview_collapsed(True))
         self.h_splitter.addWidget(self.preview_panel)
         self.h_splitter.setCollapsible(0, False)
         self.h_splitter.setCollapsible(1, True)
@@ -403,26 +404,26 @@ class MainWindow(QMainWindow):
 
         hdr = self.tbl_queue.horizontalHeader()
         hdr.setMinimumSectionSize(34)
+        hdr.setStretchLastSection(False)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.tbl_queue.setColumnWidth(0, 34)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(2, 52)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(3, 96)
-        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(4, 134)
-        hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(5, 50)
-        hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
-        self.tbl_queue.setColumnWidth(6, 78)
-        hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
-        self.tbl_queue.setColumnWidth(7, 134)
+        self.tbl_queue.setColumnWidth(0, self.DEFAULT_QUEUE_COL_WIDTHS[0])
+        for col_idx in range(1, 8):
+            hdr.setSectionResizeMode(col_idx, QHeaderView.ResizeMode.Interactive)
+            self.tbl_queue.setColumnWidth(col_idx, self.DEFAULT_QUEUE_COL_WIDTHS[col_idx])
         hdr.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         for right_col in (2, 5, 6):
             hi = self.tbl_queue.horizontalHeaderItem(right_col)
             if hi is not None:
                 hi.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hdr.sectionHandleDoubleClicked.connect(
+            lambda col: self._auto_fit_table_column(self.tbl_queue, col, min_col=1)
+        )
+        hdr.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        hdr.customContextMenuRequested.connect(
+            lambda pos: self._show_header_resize_menu(
+                self.tbl_queue, pos, self.DEFAULT_QUEUE_COL_WIDTHS, min_col=1
+            )
+        )
 
         self.tbl_queue.verticalHeader().setVisible(False)
         self.tbl_queue.verticalHeader().setDefaultSectionSize(34)
@@ -800,21 +801,24 @@ class MainWindow(QMainWindow):
             ["File", "Status", "PDF Size", "Text Preserved", "Bookmarks Preserved", "Notes"]
         )
         rh = self.tbl_results.horizontalHeader()
-        rh.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.tbl_results.setColumnWidth(0, 320)
-        rh.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        self.tbl_results.setColumnWidth(1, 145)
-        rh.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self.tbl_results.setColumnWidth(2, 105)
-        rh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        self.tbl_results.setColumnWidth(3, 145)
-        rh.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self.tbl_results.setColumnWidth(4, 160)
-        rh.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        rh.setMinimumSectionSize(44)
+        rh.setStretchLastSection(False)
+        for col_idx in range(6):
+            rh.setSectionResizeMode(col_idx, QHeaderView.ResizeMode.Interactive)
+            self.tbl_results.setColumnWidth(col_idx, self.DEFAULT_RESULTS_COL_WIDTHS[col_idx])
         rh.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         r_size_hdr = self.tbl_results.horizontalHeaderItem(2)
         if r_size_hdr is not None:
             r_size_hdr.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        rh.sectionHandleDoubleClicked.connect(
+            lambda col: self._auto_fit_table_column(self.tbl_results, col, min_col=0)
+        )
+        rh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        rh.customContextMenuRequested.connect(
+            lambda pos: self._show_header_resize_menu(
+                self.tbl_results, pos, self.DEFAULT_RESULTS_COL_WIDTHS, min_col=0
+            )
+        )
 
         self.tbl_results.verticalHeader().setVisible(False)
         self.tbl_results.verticalHeader().setDefaultSectionSize(34)
@@ -857,6 +861,63 @@ class MainWindow(QMainWindow):
 
         lay.addWidget(self.summary_banner)
         return card
+
+    # --- Column Auto-Fit & Header Context Menu ---
+
+    @staticmethod
+    def _auto_fit_table_column(table: QTableWidget, col: int, min_col: int = 0) -> None:
+        if col < min_col or col >= table.columnCount():
+            return
+        table.resizeColumnToContents(col)
+        hdr_item = table.horizontalHeaderItem(col)
+        hdr_txt = hdr_item.text() if hdr_item is not None else ""
+        hdr_font = QFont(table.horizontalHeader().font())
+        hdr_font.setPixelSize(12)
+        hdr_font.setWeight(QFont.Weight.DemiBold)
+        min_hdr_w = QFontMetrics(hdr_font).horizontalAdvance(hdr_txt) + 22
+        fitted_w = max(min_hdr_w, table.columnWidth(col) + 10)
+        table.setColumnWidth(col, fitted_w)
+
+    def _show_header_resize_menu(
+        self,
+        table: QTableWidget,
+        pos,
+        default_widths: tuple[int, ...],
+        min_col: int = 0,
+    ) -> None:
+        hdr = table.horizontalHeader()
+        col = hdr.logicalIndexAt(pos)
+        menu = QMenu(self)
+
+        if col >= min_col:
+            col_item = table.horizontalHeaderItem(col)
+            col_name = col_item.text() if col_item is not None and col_item.text() else "Column"
+            act_fit_one = QAction(f"Size '{col_name}' to Fit", self)
+            act_fit_one.triggered.connect(
+                lambda: self._auto_fit_table_column(table, col, min_col=min_col)
+            )
+            menu.addAction(act_fit_one)
+
+        act_fit_all = QAction("Size All Columns to Fit", self)
+        act_fit_all.triggered.connect(
+            lambda: [
+                self._auto_fit_table_column(table, c, min_col=min_col)
+                for c in range(min_col, table.columnCount())
+            ]
+        )
+        menu.addAction(act_fit_all)
+
+        menu.addSeparator()
+        act_reset = QAction("Reset Default Column Widths", self)
+        act_reset.triggered.connect(
+            lambda: [
+                table.setColumnWidth(c, default_widths[c])
+                for c in range(min_col, min(len(default_widths), table.columnCount()))
+            ]
+        )
+        menu.addAction(act_reset)
+
+        menu.exec(hdr.viewport().mapToGlobal(pos))
 
     # --- Top Navigation & Settings ---
 

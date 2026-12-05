@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QMouseEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 from .models import PreservedState, QueueStatus
@@ -76,15 +76,18 @@ class CheckableHeaderView(QHeaderView):
             painter.restore()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        idx = self.logicalIndexAt(event.position().toPoint())
+        pos = event.position().toPoint()
+        idx = self.logicalIndexAt(pos)
         if idx == 0 and event.button() == Qt.MouseButton.LeftButton:
-            next_val = not self._all_checked
-            self._all_checked = next_val
-            self._partial = False
-            self.viewport().update()
-            self.toggle_all_requested.emit(next_val)
-            event.accept()
-            return
+            sec_w = self.sectionSize(0)
+            if 3 <= pos.x() <= max(4, sec_w - 5):
+                next_val = not self._all_checked
+                self._all_checked = next_val
+                self._partial = False
+                self.viewport().update()
+                self.toggle_all_requested.emit(next_val)
+                event.accept()
+                return
         super().mousePressEvent(event)
 
 
@@ -169,6 +172,17 @@ class StatusIconDelegate(QStyledItemDelegate):
     def __init__(self, parent=None, anim_provider=None) -> None:
         super().__init__(parent)
         self._anim_provider = anim_provider
+
+    def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
+        base = super().sizeHint(option, index)
+        status_raw = str(index.data(ROLE_STATUS) or QueueStatus.QUEUED.value)
+        is_results = bool(index.data(ROLE_IS_RESULTS_TABLE))
+        if not is_results and status_raw in (QueueStatus.CONVERTING.value, QueueStatus.PAUSED.value):
+            return QSize(max(base.width(), 132), max(base.height(), 32))
+        label = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        fm = QFontMetrics(option.font)
+        needed_w = fm.horizontalAdvance(label) + 46
+        return QSize(max(base.width(), needed_w), max(base.height(), 32))
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         painter.save()
@@ -288,6 +302,23 @@ class StatusIconDelegate(QStyledItemDelegate):
 
 class PillBadgeDelegate(QStyledItemDelegate):
     """Renders rounded status pills ('Yes', 'None in source', 'Off', 'No', or '—') in Results."""
+
+    def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
+        base = super().sizeHint(option, index)
+        state_raw = str(index.data(ROLE_PRESERVED) or PreservedState.PENDING.value)
+        label_override = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        default_map = {
+            PreservedState.YES.value: "Yes",
+            PreservedState.NONE_IN_SOURCE.value: "None in source",
+            PreservedState.DISABLED.value: "Not requested",
+            PreservedState.NO.value: "No",
+        }
+        txt = label_override or default_map.get(state_raw, "—")
+        f = QFont(option.font)
+        f.setPointSize(9)
+        f.setWeight(QFont.Weight.DemiBold)
+        w = QFontMetrics(f).horizontalAdvance(txt) + 38
+        return QSize(max(base.width(), w), max(base.height(), 30))
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         painter.save()

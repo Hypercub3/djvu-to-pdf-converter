@@ -337,6 +337,12 @@ QTableWidget::item:selected, QTreeWidget::item:selected {
     color: #0F172A;
 }
 
+QHeaderView {
+    background-color: #F6F8FB;
+    border: none;
+    border-bottom: 1px solid #DCE3EE;
+}
+
 QHeaderView::section {
     background-color: #F6F8FB;
     color: #334155;
@@ -344,7 +350,12 @@ QHeaderView::section {
     font-weight: 600;
     padding: 6px 8px;
     border: none;
+    border-right: 1px solid #E2E8F0;
     border-bottom: 1px solid #DCE3EE;
+}
+
+QHeaderView::section:hover {
+    background-color: #EDF2F9;
 }
 
 /* Overall Progress Bar */

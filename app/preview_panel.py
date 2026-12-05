@@ -314,8 +314,6 @@ class VirtualThumbnailGrid(QAbstractScrollArea):
 class PreviewPanel(QFrame):
     """Right-hand 'Selected File' inspector card with Pages, Bookmarks, and Text sub-tabs."""
 
-    collapse_requested = Signal()
-
     def __init__(
         self,
         engine: DjVuEngine,
@@ -355,28 +353,10 @@ class PreviewPanel(QFrame):
         root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(8)
 
-        # Header row with inline Collapse button
-        hdr_top = QHBoxLayout()
-        hdr_top.setContentsMargins(0, 0, 0, 0)
-        hdr_top.setSpacing(6)
-
+        # Header
         lbl_section = QLabel("Selected File")
         lbl_section.setObjectName("CardTitle")
-        hdr_top.addWidget(lbl_section)
-        hdr_top.addStretch(1)
-
-        self.btn_collapse = QPushButton("Collapse »")
-        self.btn_collapse.setObjectName("IconNavButton")
-        self.btn_collapse.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_collapse.setToolTip("Collapse the Selected File panel to save horizontal space")
-        self.btn_collapse.setStyleSheet(
-            "QPushButton { background: #F8FAFC; color: #475569; border: 1px solid #CBD5E1; "
-            "border-radius: 5px; padding: 2px 8px; font-size: 11px; font-weight: 600; }"
-            "QPushButton:hover { background: #E2E8F0; color: #0F172A; border-color: #94A3B8; }"
-        )
-        self.btn_collapse.clicked.connect(self.collapse_requested.emit)
-        hdr_top.addWidget(self.btn_collapse)
-        root.addLayout(hdr_top)
+        root.addWidget(lbl_section)
 
         self.lbl_filename = QLabel("No file selected")
         self.lbl_filename.setObjectName("SelectedFileName")
@@ -551,8 +531,13 @@ class PreviewPanel(QFrame):
         self.bm_stack = QStackedWidget()
         self.tree_bookmarks = QTreeWidget()
         self.tree_bookmarks.setHeaderLabels(["Bookmark", "Page"])
-        self.tree_bookmarks.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.tree_bookmarks.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        bm_hdr = self.tree_bookmarks.header()
+        bm_hdr.setStretchLastSection(False)
+        bm_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        bm_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self.tree_bookmarks.setColumnWidth(0, 290)
+        self.tree_bookmarks.setColumnWidth(1, 68)
+        bm_hdr.sectionHandleDoubleClicked.connect(self.tree_bookmarks.resizeColumnToContents)
         self.tree_bookmarks.itemClicked.connect(self._on_bookmark_clicked)
         self.tree_bookmarks.itemDoubleClicked.connect(self._on_bookmark_double_clicked)
         self.bm_stack.addWidget(self.tree_bookmarks)
