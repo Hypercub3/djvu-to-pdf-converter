@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -224,10 +225,10 @@ class SettingsPanel(QWidget):
         root_lay.addLayout(act_row)
 
     def _load_into_widgets(self, s: AppSettings) -> None:
-        self.txt_djvu_dir.setText(s.djvulibre_dir)
+        self.txt_djvu_dir.setText(os.path.normpath(s.djvulibre_dir) if s.djvulibre_dir else "")
 
         self.chk_alongside.setChecked(s.save_alongside_source)
-        self.txt_default_out.setText(s.default_output_folder)
+        self.txt_default_out.setText(os.path.normpath(s.default_output_folder) if s.default_output_folder else "")
         self.txt_default_out.setEnabled(not s.save_alongside_source)
         self.btn_browse_out.setEnabled(not s.save_alongside_source)
 
@@ -250,8 +251,9 @@ class SettingsPanel(QWidget):
             self.txt_djvu_dir.text() or r"C:\Program Files (x86)",
         )
         if chosen:
-            self.txt_djvu_dir.setText(chosen)
-            self._refresh_engine_badge(chosen)
+            norm = os.path.normpath(chosen)
+            self.txt_djvu_dir.setText(norm)
+            self._refresh_engine_badge(norm)
 
     def _autodetect_djvu(self) -> None:
         detected = find_djvulibre_dir("")
@@ -268,7 +270,7 @@ class SettingsPanel(QWidget):
             self.txt_default_out.text() or str(Path.home()),
         )
         if chosen:
-            self.txt_default_out.setText(chosen)
+            self.txt_default_out.setText(os.path.normpath(chosen))
 
     def _refresh_engine_badge(self, preferred: str) -> None:
         resolved = find_djvulibre_dir(preferred.strip())

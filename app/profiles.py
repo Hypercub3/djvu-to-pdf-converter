@@ -20,6 +20,7 @@ from .models import (
     PageSizeMode,
     PdfCompatibility,
     QualityPreset,
+    ResolutionMode,
     SplitMode,
     SpreadSplitMode,
 )
@@ -51,6 +52,9 @@ def create_default_profile() -> OutputProfile:
         gamma=1.0,
         despeckle=False,
         invert_colors=False,
+        resolution_mode=ResolutionMode.AUTO,
+        target_dpi=300,
+        resolution_scale_pct=100,
         custom_mask_dpi=0,
         custom_bg_dpi=0,
         continuous_codec=ContinuousCodec.AUTO,

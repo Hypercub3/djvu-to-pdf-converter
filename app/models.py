@@ -133,6 +133,20 @@ class BitonalCodec(str, Enum):
         }[self]
 
 
+class ResolutionMode(str, Enum):
+    AUTO = "auto"
+    TARGET_DPI = "target_dpi"
+    SCALE_PERCENT = "scale_percent"
+
+    @property
+    def label(self) -> str:
+        return {
+            ResolutionMode.AUTO: "Auto (Use Preset / Max Caps)",
+            ResolutionMode.TARGET_DPI: "Target DPI",
+            ResolutionMode.SCALE_PERCENT: "Scale % of Source",
+        }[self]
+
+
 class PageSizeMode(str, Enum):
     NATIVE = "native"
     LETTER = "letter"
@@ -297,6 +311,9 @@ class OutputProfile:
     invert_colors: bool = False
 
     # Granular Compression & Codecs
+    resolution_mode: ResolutionMode = ResolutionMode.AUTO
+    target_dpi: int = 300             # 36..1200 when resolution_mode == TARGET_DPI
+    resolution_scale_pct: int = 100   # 10..400 when resolution_mode == SCALE_PERCENT
     custom_mask_dpi: int = 0          # 0 = use preset / native
     custom_bg_dpi: int = 0            # 0 = use preset / native
     continuous_codec: ContinuousCodec = ContinuousCodec.AUTO
@@ -382,6 +399,7 @@ class OutputProfile:
             "color_mode": ColorMode,
             "binarize_method": BinarizeMethod,
             "mrc_mode": MrcMode,
+            "resolution_mode": ResolutionMode,
             "continuous_codec": ContinuousCodec,
             "bitonal_codec": BitonalCodec,
             "page_size_mode": PageSizeMode,
@@ -432,6 +450,20 @@ class OutputProfile:
     def matches_settings(self, other: "OutputProfile") -> bool:
         return self.settings_signature_dict() == other.settings_signature_dict()
 
+    @property
+    def has_manual_resolution(self) -> bool:
+        return self.resolution_mode in (ResolutionMode.TARGET_DPI, ResolutionMode.SCALE_PERCENT)
+
+    def resolve_manual_dpi(self, source_dpi: int) -> Optional[int]:
+        """Return exact target DPI for a page when manual resolution is active, else None."""
+        src = source_dpi if 24 <= source_dpi <= 2400 else 300
+        if self.resolution_mode == ResolutionMode.TARGET_DPI:
+            return max(36, min(1200, int(self.target_dpi or 300)))
+        if self.resolution_mode == ResolutionMode.SCALE_PERCENT:
+            pct = max(10, min(400, int(self.resolution_scale_pct or 100)))
+            return max(24, min(2400, int(round(src * (pct / 100.0)))))
+        return None
+
     def short_summary_tags(self) -> List[str]:
         """Return compact human-readable tags describing active non-default customizations."""
         tags: List[str] = []
@@ -456,7 +488,11 @@ class OutputProfile:
         elif self.mrc_mode == MrcMode.FLATTEN:
             tags.append("Flattened")
 
-        if self.custom_mask_dpi > 0 or self.custom_bg_dpi > 0:
+        if self.resolution_mode == ResolutionMode.TARGET_DPI:
+            tags.append(f"{max(36, min(1200, self.target_dpi))} DPI")
+        elif self.resolution_mode == ResolutionMode.SCALE_PERCENT:
+            tags.append(f"Scale {max(10, min(400, self.resolution_scale_pct))}%")
+        elif self.custom_mask_dpi > 0 or self.custom_bg_dpi > 0:
             dpi_parts = []
             if self.custom_mask_dpi > 0:
                 dpi_parts.append(f"Mask {self.custom_mask_dpi}")
@@ -573,6 +609,11 @@ class PageLayerInfo:
     bg_height: int = 0           # Native background chunk pixel height (if reported)
     fg_palette_colors: int = 0   # Number of colors in FGbz palette (if reported)
     raw_bytes: int = 0           # Compressed DjVu page chunk byte total
+    sjbz_bytes: int = 0          # Compressed JB2 bitonal mask chunk bytes
+    bg_bytes: int = 0            # Compressed IW44/JPEG background chunk bytes
+    fg_bytes: int = 0            # Compressed FG44/FGbz/FGjp foreground chunk bytes
+    text_bytes: int = 0          # Compressed TXTz/TXTa OCR text chunk bytes
+    has_incl: bool = False       # Page includes a shared Djbz dictionary component
 
     @property
     def is_pure_bitonal(self) -> bool:
@@ -600,6 +641,121 @@ class PageLayerInfo:
         if self.has_sjbz and self.has_bgjp:
             return True
         return False
+
+    @property
+    def color_category(self) -> str:
+        """Return canonical page color/layer category: 'bw', 'gray_mrc', 'color_mrc', 'gray', or 'color'."""
+        if self.is_pure_bitonal:
+            return "bw"
+        if self.is_mrc_compound:
+            if (
+                self.is_grayscale_iw44
+                and not self.has_fgbz
+                and not self.has_fg44
+                and not self.has_bgjp
+                and not self.has_fgjp
+            ):
+                return "gray_mrc"
+            return "color_mrc"
+        if self.is_grayscale_iw44 and not self.has_bgjp and not self.has_fgjp and not self.has_fgbz:
+            return "gray"
+        return "color"
+
+    @property
+    def color_label(self) -> str:
+        """Short human-readable color/encoding label for a single page."""
+        return {
+            "bw": "1-bit B&W",
+            "gray_mrc": "Gray MRC",
+            "color_mrc": "Color MRC",
+            "gray": "Grayscale",
+            "color": "Color",
+        }[self.color_category]
+
+    @property
+    def color_detail(self) -> str:
+        """Detailed color and DjVu chunk layer description for a single page."""
+        cat = self.color_category
+        if cat == "bw":
+            return "1-bit B&W (JB2)"
+        if cat == "gray_mrc":
+            return "Grayscale MRC (JB2 + BM44)"
+        if cat == "color_mrc":
+            bg = "JPEG" if self.has_bgjp else ("IW44" if self.has_iw44 else "Palette")
+            return f"Color MRC (JB2 + {bg})"
+        if cat == "gray":
+            return "8-bit Grayscale (BM44)"
+        codec = "JPEG" if (self.has_bgjp or self.has_fgjp) else "IW44"
+        return f"Color ({codec})"
+
+    @property
+    def effective_dpi(self) -> int:
+        return self.dpi if (self.dpi and 24 <= self.dpi <= 4800) else 300
+
+    @property
+    def physical_size_inches(self) -> tuple[float, float]:
+        dpi = float(self.effective_dpi)
+        w_in = max(0.1, self.width / dpi) if self.width > 0 else 8.5
+        h_in = max(0.1, self.height / dpi) if self.height > 0 else 11.0
+        return (w_in, h_in)
+
+    @property
+    def paper_standard_name(self) -> Optional[str]:
+        """Identify standard paper sizes (portrait or landscape) within ~3.5% tolerance."""
+        w_in, h_in = self.physical_size_inches
+        short_in, long_in = (w_in, h_in) if w_in <= h_in else (h_in, w_in)
+        standards = [
+            ("Letter", 8.50, 11.00),
+            ("A4", 8.27, 11.69),
+            ("Legal", 8.50, 14.00),
+            ("6×9\"", 6.00, 9.00),
+            ("B5", 6.93, 9.84),
+            ("JIS B5", 7.17, 10.12),
+            ("A5", 5.83, 8.27),
+            ("Executive", 7.25, 10.50),
+            ("Tabloid", 11.00, 17.00),
+            ("A3", 11.69, 16.54),
+        ]
+        best_name: Optional[str] = None
+        best_err = 999.0
+        for name, sw, sh in standards:
+            rel_err = max(abs(short_in - sw) / sw, abs(long_in - sh) / sh)
+            if rel_err <= 0.038 and rel_err < best_err:
+                best_err = rel_err
+                best_name = name
+        return best_name
+
+    @property
+    def page_size_short(self) -> str:
+        """Compact physical page size string (e.g. '8.5×11\" (Letter)', 'A4 (210×297)')."""
+        w_in, h_in = self.physical_size_inches
+        std = self.paper_standard_name
+        dim_txt = f"{w_in:.1f}×{h_in:.1f}\""
+        if std in ("A4", "A5", "A3", "B5"):
+            w_mm = int(round(w_in * 25.4))
+            h_mm = int(round(h_in * 25.4))
+            return f"{std} ({w_mm}×{h_mm})"
+        if std and std != "6×9\"":
+            return f"{std} ({dim_txt})"
+        return dim_txt
+
+    @property
+    def page_size_detailed(self) -> str:
+        """Detailed physical and pixel dimensions for a single page."""
+        w_in, h_in = self.physical_size_inches
+        w_mm = int(round(w_in * 25.4))
+        h_mm = int(round(h_in * 25.4))
+        std = self.paper_standard_name
+        orient = "Landscape" if w_in > h_in * 1.05 else ""
+        std_part = f" ({std}{', ' + orient if orient else ''})" if std else (f" ({orient})" if orient else "")
+        return f"{w_in:.1f} × {h_in:.1f} in ({w_mm}×{h_mm} mm){std_part}  •  {self.width}×{self.height} px"
+
+    @property
+    def page_spec_summary(self) -> str:
+        """Concise single-line page spec for the preview navigation bar."""
+        dpi_str = f"{self.dpi} DPI" if self.has_dpi_metadata else f"~{self.effective_dpi} DPI"
+        ocr_str = " • OCR" if self.has_text else ""
+        return f"{self.color_label} • {self.page_size_short} • {dpi_str}{ocr_str}"
 
     @property
     def can_match_source_natively(self) -> bool:
@@ -632,6 +788,7 @@ class DjVuFileInfo:
     pages: List[PageLayerInfo] = field(default_factory=list)
     bookmarks: List[BookmarkNode] = field(default_factory=list)
     text_page_count: int = 0
+    shared_dict_bytes: int = 0
     can_match_source: bool = True
     match_fallback_reason: str = ""
     inspect_error: Optional[str] = None
@@ -675,20 +832,150 @@ class DjVuFileInfo:
         return sum(1 for p in self.pages if p.is_mrc_compound)
 
     @property
+    def dpi_range(self) -> tuple[int, int]:
+        if not self.pages:
+            return (300, 300)
+        dpis = [p.effective_dpi for p in self.pages]
+        return (min(dpis), max(dpis))
+
+    @property
+    def dpi_compact(self) -> str:
+        """Compact DPI string for table cells (e.g. '300 DPI' or '200–300 DPI')."""
+        if self.page_count <= 0 or not self.pages:
+            return "—"
+        lo, hi = self.dpi_range
+        any_missing = any(not p.has_dpi_metadata for p in self.pages)
+        prefix = "~" if any_missing and lo == hi else ""
+        if lo == hi:
+            return f"{prefix}{lo} DPI"
+        return f"{lo}–{hi} DPI"
+
+    @property
+    def dpi_table_cell(self) -> str:
+        """Ultra-compact numeric DPI string for the 'DPI' table column."""
+        if self.page_count <= 0 or not self.pages:
+            return "—"
+        lo, hi = self.dpi_range
+        any_missing = any(not p.has_dpi_metadata for p in self.pages)
+        prefix = "~" if any_missing and lo == hi else ""
+        return f"{prefix}{lo}" if lo == hi else f"{lo}–{hi}"
+
+    @property
+    def color_table_cell(self) -> str:
+        """Compact, non-clipping color summary for the Queue table column."""
+        if self.page_count <= 0 or not self.pages:
+            return "—"
+        cats = [p.color_category for p in self.pages]
+        if len(set(cats)) == 1:
+            return self.pages[0].color_label
+        bw = sum(1 for c in cats if c == "bw")
+        mrc = sum(1 for c in cats if c in ("color_mrc", "gray_mrc"))
+        other = len(cats) - bw - mrc
+        if bw > 0 and mrc > 0 and other == 0:
+            return f"{bw} B&W, {mrc} MRC"
+        if bw > 0 and other > 0 and mrc == 0:
+            return f"{bw} B&W, {other} Color"
+        return f"Mixed ({bw} B&W, {mrc + other} Tone)"
+
+    @property
+    def dpi_detailed(self) -> str:
+        """Detailed DPI string for Selected File inspector and tooltips."""
+        if self.page_count <= 0 or not self.pages:
+            return "Unknown"
+        lo, hi = self.dpi_range
+        dom = self.dominant_dpi
+        if lo == hi:
+            suffix = " (assumed)" if all(not p.has_dpi_metadata for p in self.pages) else ""
+            return f"{dom} DPI{suffix}"
+        return f"{dom} DPI median ({lo}–{hi} DPI)"
+
+    @property
+    def color_compact(self) -> str:
+        """Concise color/layer summary for Selected File card."""
+        if self.page_count <= 0 or not self.pages:
+            return "—"
+        cats = [p.color_category for p in self.pages]
+        unique = set(cats)
+        if len(unique) == 1:
+            return self.pages[0].color_label
+        bw = sum(1 for c in cats if c == "bw")
+        mrc = sum(1 for c in cats if c == "color_mrc")
+        gmrc = sum(1 for c in cats if c == "gray_mrc")
+        gray = sum(1 for c in cats if c == "gray")
+        col = sum(1 for c in cats if c == "color")
+        parts: List[str] = []
+        if bw:
+            parts.append(f"{bw} B&W")
+        if mrc:
+            parts.append(f"{mrc} Color MRC")
+        if gmrc:
+            parts.append(f"{gmrc} Gray MRC")
+        if col:
+            parts.append(f"{col} Color")
+        if gray:
+            parts.append(f"{gray} Gray")
+        return "Mixed (" + ", ".join(parts) + ")"
+
+    @property
+    def color_detailed(self) -> str:
+        """Full breakdown of page color modes and DjVu layer codecs."""
+        if self.page_count <= 0 or not self.pages:
+            return "Empty or unreadable"
+        counts: Dict[str, int] = {}
+        for p in self.pages:
+            lbl = p.color_label
+            counts[lbl] = counts.get(lbl, 0) + 1
+        if len(counts) == 1:
+            return self.pages[0].color_detail
+        ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        parts = [f"{cnt:,} {lbl}" for lbl, cnt in ordered]
+        return "Mixed (" + ", ".join(parts) + ")"
+
+    def _dominant_page_sample(self) -> tuple[Optional[PageLayerInfo], bool]:
+        """Return `(representative_page, has_mixed_sizes)` using quantized physical dimensions."""
+        if not self.pages:
+            return (None, False)
+        buckets: Dict[tuple[int, int], List[PageLayerInfo]] = {}
+        for p in self.pages:
+            w_in, h_in = p.physical_size_inches
+            # Quantize to nearest 0.25 inch to ignore tiny scan crop jitter
+            key = (int(round(w_in * 4.0)), int(round(h_in * 4.0)))
+            buckets.setdefault(key, []).append(p)
+        dominant_group = max(buckets.values(), key=len)
+        rep = dominant_group[len(dominant_group) // 2]
+        # Treat as mixed sizes if non-dominant buckets exceed 1 page or >5% of pages with >5% dimension difference
+        rw, rh = rep.physical_size_inches
+        has_mixed = any(
+            max(abs(p.physical_size_inches[0] - rw) / rw, abs(p.physical_size_inches[1] - rh) / rh) > 0.06
+            for p in self.pages
+        )
+        return (rep, has_mixed)
+
+    @property
+    def page_size_compact(self) -> str:
+        """Compact physical page size for Queue table column."""
+        rep, has_mixed = self._dominant_page_sample()
+        if rep is None:
+            return "—"
+        base = rep.page_size_short
+        return f"{base}*" if has_mixed else base
+
+    @property
+    def page_size_detailed(self) -> str:
+        """Detailed physical and pixel dimensions for Selected File inspector and tooltips."""
+        rep, has_mixed = self._dominant_page_sample()
+        if rep is None:
+            return "Unknown"
+        base = rep.page_size_detailed
+        if has_mixed:
+            return f"{base}  •  Varied page sizes"
+        return base
+
+    @property
     def encoding_summary(self) -> str:
         if self.page_count == 0:
             return "Empty or unreadable"
-        b_cnt = self.bitonal_page_count
-        m_cnt = self.mrc_page_count
-        c_cnt = self.page_count - b_cnt
-        dpi = self.dominant_dpi
-        if b_cnt == self.page_count:
-            return f"Bitonal JB2 • {dpi} DPI"
-        if m_cnt == self.page_count:
-            return f"Compound MRC (JB2 + IW44) • {dpi} DPI"
-        if c_cnt == self.page_count:
-            return f"Color/Wavelet IW44 • {dpi} DPI"
-        return f"Mixed ({b_cnt} bitonal, {c_cnt} color/MRC) • {dpi} DPI"
+        return f"{self.color_detailed} • {self.dpi_compact}"
 
 
 @dataclass
@@ -744,6 +1031,17 @@ class QueueItem:
     result: ConversionResult = field(default_factory=ConversionResult)
     profile_override: Optional[OutputProfile] = None
     source_root: Optional[Path] = None
+    options_dirty: bool = False
+
+    def effective_output_bytes(self, options: ConversionOptions) -> tuple[int, bool]:
+        """Return `(bytes, is_exact_completed_size)` for consistent display across all UI panels."""
+        if (
+            self.status == QueueStatus.COMPLETED
+            and not self.options_dirty
+            and self.result.output_size_bytes > 0
+        ):
+            return (self.result.output_size_bytes, True)
+        return (estimate_pdf_size_bytes(self.info, options), False)
 
     @property
     def filename(self) -> str:
@@ -927,14 +1225,41 @@ def estimate_pdf_size_bytes(info: Optional[DjVuFileInfo], options: ConversionOpt
             and info.has_searchable_text
         )
         if has_unicode_or_text:
-            total += 1_200
+            # Embedded glyphless TrueType font + /ToUnicode CMap stream
+            total += 3_200
+
+        incl_pages = max(1, sum(1 for p in info.pages if p.has_incl or p.has_sjbz))
+        # Shared Djbz symbol dictionaries save ~35-50% per page in DjVu, whereas CCITT G4 repeats every glyph per page
+        dict_boost_per_page = (
+            (info.shared_dict_bytes / (incl_pages ** 0.55))
+            if info.shared_dict_bytes > 0
+            else 0.0
+        )
 
         for p in info.pages:
             if p.page_number not in selected_set:
                 continue
             dpi = p.dpi if (p.dpi and 36 <= p.dpi <= 2400) else 300
+            manual_dpi = prof.resolve_manual_dpi(dpi)
             mpix = max(0.1, (p.width * p.height) / 1_000_000.0)
             raw_chunk = max(350, p.raw_bytes)
+
+            # Reconstruct effective single-page JB2 byte complexity
+            base_sjbz = p.sjbz_bytes if p.sjbz_bytes > 0 else max(0, raw_chunk - p.bg_bytes - p.fg_bytes - p.text_bytes)
+            if p.has_incl and dict_boost_per_page > 0:
+                eff_sjbz = base_sjbz + min(max(600.0, base_sjbz * 1.15), dict_boost_per_page)
+            else:
+                eff_sjbz = float(base_sjbz)
+
+            def _estimate_g4_from_sjbz(jb2_bytes: float, src_dpi: int) -> float:
+                if jb2_bytes <= 0:
+                    return max(1_400.0, mpix * 11_000.0)
+                # Sparse lines (<1.2 KB JB2) expand ~2.4x in G4; dense repeated prose symbols expand ~6.8x in G4.
+                # Higher-DPI JB2 (e.g. 600 DPI) spends a larger fraction on glyph bitmaps than placement coords.
+                dpi_sym_adj = min(1.15, max(0.45, (300.0 / float(src_dpi)) ** 0.55))
+                shape_part = min(jb2_bytes, 1_200.0) * 2.40
+                sym_part = max(0.0, jb2_bytes - 1_200.0) * 7.35 * dpi_sym_adj
+                return max(1_100.0, min(shape_part + sym_part, mpix * 30_000.0))
 
             is_bitonal_out = (
                 p.is_pure_bitonal
@@ -943,63 +1268,105 @@ def estimate_pdf_size_bytes(info: Optional[DjVuFileInfo], options: ConversionOpt
             )
 
             if is_bitonal_out:
-                native_g4 = max(950.0, min(raw_chunk * 1.42 + 420.0, mpix * 14_500.0))
+                if p.has_sjbz:
+                    native_g4 = _estimate_g4_from_sjbz(eff_sjbz, dpi)
+                else:
+                    # Binarized continuous-tone page
+                    native_g4 = max(2_200.0, min(raw_chunk * 1.15 + 1_200.0, mpix * 22_000.0))
                 if prof.binarize_method == BinarizeMethod.DITHER and force_bw and not p.is_pure_bitonal:
                     native_g4 *= 2.4
                 if prof.despeckle:
                     native_g4 *= 0.88
 
-                if prof.custom_mask_dpi > 0:
+                if manual_dpi is not None:
+                    scale_ratio = max(0.1, min(4.0, manual_dpi / float(dpi)))
+                    exp = 1.08 if scale_ratio < 1.0 else 1.25
+                    img_est = native_g4 * (scale_ratio ** exp) * jbig2_factor
+                elif prof.custom_mask_dpi > 0:
                     scale_ratio = min(1.0, prof.custom_mask_dpi / float(dpi))
-                    img_est = native_g4 * (scale_ratio ** 1.2) * jbig2_factor
+                    img_est = native_g4 * (scale_ratio ** 1.08) * jbig2_factor
                 elif effective in (QualityPreset.MATCH_SOURCE, QualityPreset.HIGH):
                     img_est = native_g4 * jbig2_factor
                 elif effective == QualityPreset.STANDARD:
                     scale_ratio = min(1.0, 240.0 / dpi)
-                    img_est = native_g4 * (scale_ratio ** 1.15) * jbig2_factor
+                    img_est = native_g4 * (scale_ratio ** 1.05) * jbig2_factor
                 elif effective == QualityPreset.COMPACT:
                     scale_ratio = min(1.0, 160.0 / dpi)
-                    img_est = native_g4 * (scale_ratio ** 1.25) * 0.85 * jbig2_factor
+                    img_est = native_g4 * (scale_ratio ** 1.15) * 0.90 * jbig2_factor
                 else:
                     scale_ratio = min(1.0, 130.0 / dpi)
-                    img_est = native_g4 * (scale_ratio ** 1.32) * 0.72 * jbig2_factor
+                    img_est = native_g4 * (scale_ratio ** 1.22) * 0.80 * jbig2_factor
 
             elif p.is_mrc_compound and use_mrc:
-                mask_est = max(1_100.0, min(raw_chunk * 0.52 + 450.0, mpix * 11_500.0)) * jbig2_factor
-                bg_base = max(1_800.0, min(raw_chunk * 0.95, mpix * 24_000.0)) * codec_factor
+                mask_g4_native = _estimate_g4_from_sjbz(eff_sjbz, dpi)
+                mask_est = mask_g4_native * jbig2_factor
+
+                bg_src = p.bg_bytes if p.bg_bytes > 0 else max(1_500, int(raw_chunk * 0.65))
+                # _render_mrc_page caps background DPI aggressively (150 High, 100 Standard, 72 Compact, 50 Ultra)
+                native_bg_dpi = (
+                    max(24, int(round(dpi * (p.bg_width / float(p.width)))))
+                    if (p.bg_width > 0 and p.width > 0)
+                    else max(36, min(dpi, int(round(dpi / 2.5))))
+                )
+                bg_full = max(1_800.0, min(bg_src * 0.72, mpix * 26_000.0)) * codec_factor
                 if force_gray:
-                    bg_base *= 0.68
-                if prof.custom_bg_dpi > 0:
-                    bg_scale = min(1.0, (prof.custom_bg_dpi / float(max(60, dpi // 2))) ** 1.5)
-                    bg_base *= max(0.15, bg_scale)
-                if effective in (QualityPreset.MATCH_SOURCE, QualityPreset.HIGH):
-                    img_est = mask_est + bg_base * 0.95
-                elif effective == QualityPreset.STANDARD:
-                    img_est = mask_est * 0.92 + bg_base * 0.55
-                elif effective == QualityPreset.COMPACT:
-                    img_est = mask_est * 0.72 + bg_base * 0.32
+                    bg_full *= 0.68
+
+                if manual_dpi is not None:
+                    m_scale = max(0.1, min(4.0, manual_dpi / float(dpi)))
+                    bg_cap = max(24, min(manual_dpi, int(round(native_bg_dpi * m_scale))))
+                    bg_ratio = min(1.2, bg_cap / float(max(36, native_bg_dpi)))
+                    img_est = mask_est * (m_scale ** 1.05) + bg_full * (bg_ratio ** 1.35) * 1.18
                 else:
-                    img_est = mask_est * 0.56 + bg_base * 0.18
+                    preset_bg_cap = {
+                        QualityPreset.MATCH_SOURCE: min(native_bg_dpi, 150),
+                        QualityPreset.HIGH: min(native_bg_dpi, 150),
+                        QualityPreset.STANDARD: min(native_bg_dpi, 100),
+                        QualityPreset.COMPACT: min(native_bg_dpi, 72),
+                        QualityPreset.ULTRA_COMPACT: min(native_bg_dpi, 50),
+                    }[effective]
+                    if prof.custom_bg_dpi > 0:
+                        preset_bg_cap = min(dpi, prof.custom_bg_dpi)
+                    bg_ratio = min(1.0, preset_bg_cap / float(max(36, native_bg_dpi)))
+                    q_mult = {
+                        QualityPreset.MATCH_SOURCE: 0.82,
+                        QualityPreset.HIGH: 0.82,
+                        QualityPreset.STANDARD: 0.45,
+                        QualityPreset.COMPACT: 0.24,
+                        QualityPreset.ULTRA_COMPACT: 0.13,
+                    }[effective]
+                    m_mult = {
+                        QualityPreset.MATCH_SOURCE: 1.0,
+                        QualityPreset.HIGH: 1.0,
+                        QualityPreset.STANDARD: 1.0,
+                        QualityPreset.COMPACT: min(1.0, (220.0 / dpi) ** 1.08),
+                        QualityPreset.ULTRA_COMPACT: min(1.0, (165.0 / dpi) ** 1.12),
+                    }[effective]
+                    img_est = mask_est * m_mult + bg_full * max(0.12, (bg_ratio ** 1.35) * q_mult)
 
             else:
                 gray_mult = 0.65 if (p.is_grayscale_iw44 or force_gray) else 1.0
                 if prof.color_mode == ColorMode.COLOR:
                     gray_mult = 1.05
-                base_high = (0.65 * (raw_chunk * 2.55) + 0.35 * (mpix * 60_000.0)) * gray_mult * codec_factor
-                if prof.custom_bg_dpi > 0:
+                bg_src = (p.bg_bytes + p.fg_bytes) if (p.bg_bytes + p.fg_bytes) > 0 else raw_chunk
+                base_high = (0.70 * (bg_src * 2.35) + 0.30 * (mpix * 52_000.0)) * gray_mult * codec_factor
+                if manual_dpi is not None:
+                    scale_factor = max(0.05, min(12.0, (manual_dpi / float(dpi)) ** 2))
+                    img_est = base_high * max(0.06, scale_factor * 0.72)
+                elif prof.custom_bg_dpi > 0:
                     scale_factor = min(1.0, (prof.custom_bg_dpi / float(dpi)) ** 2)
-                    img_est = base_high * max(0.08, scale_factor * 0.75)
+                    img_est = base_high * max(0.08, scale_factor * 0.72)
                 elif effective in (QualityPreset.MATCH_SOURCE, QualityPreset.HIGH):
                     img_est = base_high
                 elif effective == QualityPreset.STANDARD:
                     scale_factor = min(1.0, (200.0 / dpi) ** 2)
-                    img_est = base_high * max(0.24, scale_factor * 0.52)
+                    img_est = base_high * max(0.22, scale_factor * 0.74)
                 elif effective == QualityPreset.COMPACT:
                     scale_factor = min(1.0, (130.0 / dpi) ** 2)
-                    img_est = base_high * max(0.11, scale_factor * 0.28)
+                    img_est = base_high * max(0.10, scale_factor * 0.48)
                 else:
                     scale_factor = min(1.0, (100.0 / dpi) ** 2)
-                    img_est = min(base_high * max(0.06, scale_factor * 0.16), max(4_500.0, mpix * 9_500.0))
+                    img_est = min(base_high * max(0.05, scale_factor * 0.30), max(4_500.0, mpix * 9_500.0))
 
             if prof.output_format == OutputFormat.CBZ:
                 if prof.cbz_image_format == "png":
@@ -1010,9 +1377,11 @@ def estimate_pdf_size_bytes(info: Optional[DjVuFileInfo], options: ConversionOpt
                 if not is_bitonal_out and prof.tiff_compression in ("auto", "lzw"):
                     img_est *= 2.2
 
-            page_overhead = 150.0 if prof.output_format == OutputFormat.PDF else 80.0
+            page_overhead = 220.0 if prof.output_format == OutputFormat.PDF else 80.0
             if prof.output_format == OutputFormat.PDF and options.preserve_text and p.has_text:
-                page_overhead += 850.0
+                # Compressed PDF invisible text stream scales with source TXTz/TXTa chunk bytes
+                txt_b = p.text_bytes if p.text_bytes > 0 else 450
+                page_overhead += min(6_500.0, 520.0 + txt_b * 2.25)
             total += int(img_est + page_overhead)
     else:
         ratio_pages = len(selected_pages) / float(max(1, info.page_count))
@@ -1030,6 +1399,10 @@ def estimate_pdf_size_bytes(info: Optional[DjVuFileInfo], options: ConversionOpt
             mult *= 0.38
         elif force_gray:
             mult *= 0.72
+        if prof.resolution_mode == ResolutionMode.TARGET_DPI:
+            mult *= max(0.15, min(6.0, (prof.target_dpi / 300.0) ** 1.5))
+        elif prof.resolution_mode == ResolutionMode.SCALE_PERCENT:
+            mult *= max(0.15, min(6.0, (prof.resolution_scale_pct / 100.0) ** 1.5))
         total += int(info.file_size_bytes * mult * ratio_pages)
 
     if prof.output_format == OutputFormat.PDF and options.preserve_bookmarks and info.bookmark_count > 0:

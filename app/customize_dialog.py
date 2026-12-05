@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -44,6 +45,7 @@ from .models import (
     PageSizeMode,
     PdfCompatibility,
     QualityPreset,
+    ResolutionMode,
     SplitMode,
     SpreadSplitMode,
 )
@@ -370,8 +372,8 @@ class OutputCustomizationDialog(QDialog):
         lay.setSpacing(12)
 
         c1, c1_lay = _make_section_card(
-            "Base Quality & Resolution (DPI) Caps",
-            "Set a base quality preset and optionally override maximum DPI independently for 1-bit text masks vs. backgrounds/photos.",
+            "Base Quality & Output Resolution",
+            "Choose a base quality preset, manually set output resolution by Target DPI or Scale % of source, or cap maximum layer DPI.",
         )
         form1 = QFormLayout()
         form1.setSpacing(9)
@@ -382,6 +384,41 @@ class OutputCustomizationDialog(QDialog):
         self.cmb_quality.currentIndexChanged.connect(self._on_any_widget_changed)
         form1.addRow("Quality Preset:", self.cmb_quality)
 
+        res_row = QHBoxLayout()
+        res_row.setSpacing(10)
+        self.cmb_res_mode = QComboBox()
+        self.cmb_res_mode.setMinimumWidth(215)
+        for rm in ResolutionMode:
+            self.cmb_res_mode.addItem(rm.label, rm.value)
+        self.cmb_res_mode.currentIndexChanged.connect(self._on_any_widget_changed)
+        res_row.addWidget(self.cmb_res_mode)
+
+        self.spn_target_dpi = QSpinBox()
+        self.spn_target_dpi.setRange(36, 1200)
+        self.spn_target_dpi.setSingleStep(25)
+        self.spn_target_dpi.setValue(300)
+        self.spn_target_dpi.setSuffix(" DPI")
+        self.spn_target_dpi.setFixedWidth(110)
+        self.spn_target_dpi.setToolTip("Exact target output resolution in dots per inch (36–1200 DPI)")
+        self.spn_target_dpi.valueChanged.connect(self._on_any_widget_changed)
+        res_row.addWidget(self.spn_target_dpi)
+
+        self.spn_res_scale = QSpinBox()
+        self.spn_res_scale.setRange(10, 400)
+        self.spn_res_scale.setSingleStep(10)
+        self.spn_res_scale.setValue(100)
+        self.spn_res_scale.setSuffix("%")
+        self.spn_res_scale.setFixedWidth(100)
+        self.spn_res_scale.setToolTip("Scale output pixel resolution as a percentage of source resolution (10%–400%)")
+        self.spn_res_scale.valueChanged.connect(self._on_any_widget_changed)
+        res_row.addWidget(self.spn_res_scale)
+
+        self.lbl_res_hint = QLabel("")
+        self.lbl_res_hint.setObjectName("SubtleText")
+        res_row.addWidget(self.lbl_res_hint)
+        res_row.addStretch(1)
+        form1.addRow("Output Resolution:", res_row)
+
         dpi_row = QHBoxLayout()
         dpi_row.setSpacing(12)
         self.spn_mask_dpi = QSpinBox()
@@ -390,7 +427,8 @@ class OutputCustomizationDialog(QDialog):
         self.spn_mask_dpi.setSpecialValueText("Preset / Native")
         self.spn_mask_dpi.setSuffix(" DPI")
         self.spn_mask_dpi.valueChanged.connect(self._on_any_widget_changed)
-        dpi_row.addWidget(QLabel("Text / 1-bit Mask Max:"))
+        self.lbl_mask_dpi_cap = QLabel("Text / 1-bit Mask Max:")
+        dpi_row.addWidget(self.lbl_mask_dpi_cap)
         dpi_row.addWidget(self.spn_mask_dpi)
 
         self.spn_bg_dpi = QSpinBox()
@@ -399,7 +437,8 @@ class OutputCustomizationDialog(QDialog):
         self.spn_bg_dpi.setSpecialValueText("Preset / Native")
         self.spn_bg_dpi.setSuffix(" DPI")
         self.spn_bg_dpi.valueChanged.connect(self._on_any_widget_changed)
-        dpi_row.addWidget(QLabel("Photo / Background Max:"))
+        self.lbl_bg_dpi_cap = QLabel("Photo / Background Max:")
+        dpi_row.addWidget(self.lbl_bg_dpi_cap)
         dpi_row.addWidget(self.spn_bg_dpi)
         dpi_row.addStretch(1)
         form1.addRow("Resolution Caps:", dpi_row)
@@ -917,8 +956,19 @@ class OutputCustomizationDialog(QDialog):
 
             if customs:
                 self.cmb_profile.insertSeparator(self.cmb_profile.count())
+                hdr_idx = self.cmb_profile.count()
+                self.cmb_profile.addItem("Custom", "")
+                model = self.cmb_profile.model()
+                hdr_item = model.item(hdr_idx) if hasattr(model, "item") else None
+                if hdr_item is not None:
+                    hdr_item.setFlags(Qt.ItemFlag.NoItemFlags)
+                    hdr_font = QFont(self.cmb_profile.font())
+                    hdr_font.setWeight(QFont.Weight.Bold)
+                    hdr_item.setFont(hdr_font)
+                    hdr_item.setForeground(QColor("#475569"))
+                    hdr_item.setBackground(QColor("#F1F5F9"))
                 for p in customs:
-                    self.cmb_profile.addItem(f"[Custom] {p.name}", p.id)
+                    self.cmb_profile.addItem(p.name, p.id)
 
             if select_id:
                 idx = self.cmb_profile.findData(select_id)
@@ -1171,6 +1221,9 @@ class OutputCustomizationDialog(QDialog):
 
             # Tab 2: Compression
             _set_combo_by_data(self.cmb_quality, p.quality.value)
+            _set_combo_by_data(self.cmb_res_mode, p.resolution_mode.value)
+            self.spn_target_dpi.setValue(max(36, min(1200, p.target_dpi)))
+            self.spn_res_scale.setValue(max(10, min(400, p.resolution_scale_pct)))
             self.spn_mask_dpi.setValue(max(0, min(600, p.custom_mask_dpi)))
             self.spn_bg_dpi.setValue(max(0, min(600, p.custom_bg_dpi)))
             _set_combo_by_data(self.cmb_cont_codec, p.continuous_codec.value)
@@ -1248,6 +1301,9 @@ class OutputCustomizationDialog(QDialog):
         p.invert_colors = self.chk_invert.isChecked()
 
         p.quality = QualityPreset(self.cmb_quality.currentData())
+        p.resolution_mode = ResolutionMode(self.cmb_res_mode.currentData())
+        p.target_dpi = self.spn_target_dpi.value()
+        p.resolution_scale_pct = self.spn_res_scale.value()
         p.custom_mask_dpi = self.spn_mask_dpi.value()
         p.custom_bg_dpi = self.spn_bg_dpi.value()
         p.continuous_codec = ContinuousCodec(self.cmb_cont_codec.currentData())
@@ -1319,6 +1375,22 @@ class OutputCustomizationDialog(QDialog):
         p = self._working_profile
         self.lbl_bw_thresh.setText(str(p.bw_threshold))
         self.lbl_bw_adaptive.setText(str(p.bw_adaptive_offset))
+
+        # Resolution mode visibility & max-cap enablement
+        self.spn_target_dpi.setVisible(p.resolution_mode == ResolutionMode.TARGET_DPI)
+        self.spn_res_scale.setVisible(p.resolution_mode == ResolutionMode.SCALE_PERCENT)
+        if p.resolution_mode == ResolutionMode.TARGET_DPI:
+            self.lbl_res_hint.setText("Renders pages at exact DPI (overrides max caps below)")
+        elif p.resolution_mode == ResolutionMode.SCALE_PERCENT:
+            self.lbl_res_hint.setText("Scales native page pixel resolution (overrides max caps below)")
+        else:
+            self.lbl_res_hint.setText("Uses preset quality and optional max DPI caps below")
+
+        caps_enabled = not p.has_manual_resolution
+        self.lbl_mask_dpi_cap.setEnabled(caps_enabled)
+        self.spn_mask_dpi.setEnabled(caps_enabled)
+        self.lbl_bg_dpi_cap.setEnabled(caps_enabled)
+        self.spn_bg_dpi.setEnabled(caps_enabled)
 
         # Contextual enablement
         is_bw = p.color_mode == ColorMode.BW_1BIT
@@ -1394,13 +1466,14 @@ class OutputCustomizationDialog(QDialog):
 
         # Live filename example
         tmpl = p.filename_template or "{name}"
+        sample_dpi = p.resolve_manual_dpi(300) or p.custom_bg_dpi or p.custom_mask_dpi or 300
         try:
             ex = tmpl.format(
                 name="Sample_Book",
                 profile=p.name.replace(" ", "_"),
                 quality=p.quality.value,
                 color=p.color_mode.value,
-                dpi=str(p.custom_bg_dpi or p.custom_mask_dpi or 300),
+                dpi=str(sample_dpi),
                 date=datetime.now().strftime("%Y-%m-%d"),
             )
         except Exception:

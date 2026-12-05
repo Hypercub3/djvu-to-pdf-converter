@@ -41,6 +41,7 @@ from .models import (
     PdfCompatibility,
     PreservedState,
     QualityPreset,
+    ResolutionMode,
     SplitMode,
     SpreadSplitMode,
     estimate_pdf_size_bytes,
@@ -609,6 +610,7 @@ class DjVuEngine:
             m_chunk = _RE_CHUNK.match(line)
             if m_chunk:
                 cid = m_chunk.group(1)
+                cbytes = int(m_chunk.group(2))
                 cdesc = m_chunk.group(3)
 
                 if cid == "DIRM":
@@ -621,6 +623,8 @@ class DjVuEngine:
                         info.page_count = int(m_pages.group(1))
                 elif cid == "NAVM":
                     info.has_navm_chunk = True
+                elif cid == "Djbz" and current_page is None:
+                    info.shared_dict_bytes += cbytes
 
                 if current_page is not None:
                     if cid == "INFO":
@@ -635,12 +639,18 @@ class DjVuEngine:
                             current_page.has_dpi_metadata = True
                         else:
                             current_page.has_dpi_metadata = False
+                    elif cid == "INCL":
+                        current_page.has_incl = True
                     elif cid == "Sjbz":
                         current_page.has_sjbz = True
+                        current_page.sjbz_bytes += cbytes
                     elif cid in ("BG44", "FG44", "BM44", "PM44"):
                         current_page.has_iw44 = True
                         if cid == "FG44":
                             current_page.has_fg44 = True
+                            current_page.fg_bytes += cbytes
+                        else:
+                            current_page.bg_bytes += cbytes
                         if cid == "BM44" or "(gray)" in cdesc.lower() or "b&w" in cdesc.lower():
                             current_page.is_grayscale_iw44 = True
                         m_dim = _RE_DIMENSIONS.search(cdesc)
@@ -654,15 +664,19 @@ class DjVuEngine:
                                 current_page.height = ch
                     elif cid == "FGbz":
                         current_page.has_fgbz = True
+                        current_page.fg_bytes += cbytes
                         m_col = _RE_COLORS.search(cdesc)
                         if m_col:
                             current_page.fg_palette_colors = int(m_col.group(1))
                     elif cid == "BGjp":
                         current_page.has_bgjp = True
+                        current_page.bg_bytes += cbytes
                     elif cid == "FGjp":
                         current_page.has_fgjp = True
+                        current_page.fg_bytes += cbytes
                     elif cid in ("TXTz", "TXTa"):
                         current_page.has_text = True
+                        current_page.text_bytes += cbytes
 
         if current_page is not None:
             pages.append(current_page)
@@ -880,10 +894,12 @@ class DjVuEngine:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         tmpl = (prof.filename_template or "{name}").strip() or "{name}"
+        src_dom_dpi = info.dominant_dpi if info and info.page_count > 0 else 300
         eff_dpi = (
-            prof.custom_bg_dpi
+            prof.resolve_manual_dpi(src_dom_dpi)
+            or prof.custom_bg_dpi
             or prof.custom_mask_dpi
-            or (info.dominant_dpi if info and info.page_count > 0 else 300)
+            or src_dom_dpi
         )
         tokens = {
             "name": source_path.stem,
@@ -950,6 +966,20 @@ class DjVuEngine:
             QualityPreset.ULTRA_COMPACT: (234, 198),
             QualityPreset.CUSTOM: (248, 224),
         }.get(effective_quality)
+
+    @staticmethod
+    def _clamp_scaled_dims(
+        w_px: int,
+        h_px: int,
+        ratio: float,
+        min_px: int = 24,
+        max_px: int = 16000,
+    ) -> Tuple[int, int]:
+        r = max(0.02, float(ratio))
+        max_src = max(1, max(w_px, h_px))
+        if max_src * r > max_px:
+            r = max_px / float(max_src)
+        return max(min_px, int(round(w_px * r))), max(min_px, int(round(h_px * r)))
 
     @staticmethod
     def _needs_geometry_pipeline(prof: OutputProfile) -> bool:
@@ -1057,6 +1087,7 @@ class DjVuEngine:
         chosen = steps[-1]
         for m_dpi, b_dpi, jq, jr in steps:
             cand = probe_prof.clone()
+            cand.resolution_mode = ResolutionMode.AUTO
             cand.custom_mask_dpi = min(cand.custom_mask_dpi, m_dpi) if cand.custom_mask_dpi > 0 else m_dpi
             cand.custom_bg_dpi = min(cand.custom_bg_dpi, b_dpi) if cand.custom_bg_dpi > 0 else b_dpi
             cand.jpeg_quality = min(cand.jpeg_quality, jq) if cand.jpeg_quality > 0 else jq
@@ -1065,6 +1096,7 @@ class DjVuEngine:
             chosen = (cand.custom_mask_dpi, cand.custom_bg_dpi, cand.jpeg_quality, cand.jpx_rate)
             if estimate_pdf_size_bytes(info, cand_opts) <= limit_bytes:
                 tuned = prof.clone()
+                tuned.resolution_mode = ResolutionMode.AUTO
                 tuned.custom_mask_dpi = cand.custom_mask_dpi
                 tuned.custom_bg_dpi = cand.custom_bg_dpi
                 tuned.jpeg_quality = cand.jpeg_quality
@@ -1075,6 +1107,7 @@ class DjVuEngine:
                 )
 
         tuned = prof.clone()
+        tuned.resolution_mode = ResolutionMode.AUTO
         tuned.custom_mask_dpi, tuned.custom_bg_dpi, tuned.jpeg_quality, tuned.jpx_rate = chosen
         return (
             ConversionOptions(**{**options.__dict__, "profile": tuned}),
@@ -1095,12 +1128,13 @@ class DjVuEngine:
         despeckle: bool = False,
         invert: bool = False,
         draw_box: Optional[Tuple[float, float, float, float]] = None,
+        allow_upscale: bool = False,
     ) -> Optional[bytes]:
-        """Render a downsampled 1-bit page encoded as genuine `/CCITTFaxDecode` Group 4."""
+        """Render a scaled 1-bit page encoded as genuine `/CCITTFaxDecode` Group 4."""
         try:
-            ratio = min(1.0, target_dpi / max(1, source_dpi))
-            rw = max(64, int(round(w_px * ratio)))
-            rh = max(64, int(round(h_px * ratio)))
+            raw_ratio = target_dpi / float(max(1, source_dpi))
+            ratio = raw_ratio if allow_upscale else min(1.0, raw_ratio)
+            rw, rh = self._clamp_scaled_dims(w_px, h_px, ratio, min_px=64)
             pil_img = self.render_page_image(djvu_path, page_number, max_width=rw, max_height=rh)
             gray = pil_img.convert("L")
             bw = gray.point(lambda x: 255 if x > threshold else 0, mode="1")
@@ -1148,25 +1182,31 @@ class DjVuEngine:
         )
 
         try:
-            # 1. Extract 1-bit foreground text/line-art mask
-            preset_mask_dpi = {
-                QualityPreset.MATCH_SOURCE: max(dpi, 300),
-                QualityPreset.HIGH: max(min(dpi, 600), 300),
-                QualityPreset.STANDARD: min(dpi, 300),
-                QualityPreset.COMPACT: min(dpi, 220),
-                QualityPreset.ULTRA_COMPACT: min(dpi, 165),
-                QualityPreset.CUSTOM: min(dpi, 300),
-            }[effective_quality]
-            mask_dpi_cap = min(dpi, prof.custom_mask_dpi) if prof.custom_mask_dpi > 0 else preset_mask_dpi
+            manual_dpi = prof.resolve_manual_dpi(dpi)
 
-            if mask_dpi_cap >= dpi - 10:
+            # 1. Extract 1-bit foreground text/line-art mask
+            if manual_dpi is not None:
+                mask_target_dpi = manual_dpi
+                need_native_mask = abs(mask_target_dpi - dpi) <= 5
+            else:
+                preset_mask_dpi = {
+                    QualityPreset.MATCH_SOURCE: max(dpi, 300),
+                    QualityPreset.HIGH: max(min(dpi, 600), 300),
+                    QualityPreset.STANDARD: min(dpi, 300),
+                    QualityPreset.COMPACT: min(dpi, 220),
+                    QualityPreset.ULTRA_COMPACT: min(dpi, 165),
+                    QualityPreset.CUSTOM: min(dpi, 300),
+                }[effective_quality]
+                mask_target_dpi = min(dpi, prof.custom_mask_dpi) if prof.custom_mask_dpi > 0 else preset_mask_dpi
+                need_native_mask = mask_target_dpi >= dpi - 10
+
+            if need_native_mask:
                 mask_pil = self.render_page_image(
                     djvu_path, pno, max_width=0, max_height=0, mode="mask", fmt="pbm"
                 ).convert("1")
             else:
-                m_ratio = mask_dpi_cap / float(max(1, dpi))
-                mw = max(64, int(round(w_px * m_ratio)))
-                mh = max(64, int(round(h_px * m_ratio)))
+                m_ratio = mask_target_dpi / float(max(1, dpi))
+                mw, mh = self._clamp_scaled_dims(w_px, h_px, m_ratio, min_px=64)
                 mask_gray = self.render_page_image(
                     djvu_path, pno, max_width=mw, max_height=mh, mode="mask", fmt="pgm"
                 ).convert("L")
@@ -1192,17 +1232,21 @@ class DjVuEngine:
                 QualityPreset.CUSTOM: (min(native_bg_dpi, 100), 72, 48.0, 9),
             }[effective_quality]
 
-            if prof.custom_bg_dpi > 0:
-                bg_dpi_cap = min(dpi, prof.custom_bg_dpi)
+            if manual_dpi is not None:
+                bg_dpi_cap = max(24, min(manual_dpi, int(round(native_bg_dpi * (manual_dpi / float(max(1, dpi)))))))
+                bg_ratio = bg_dpi_cap / float(max(1, dpi))
+            else:
+                if prof.custom_bg_dpi > 0:
+                    bg_dpi_cap = min(dpi, prof.custom_bg_dpi)
+                bg_ratio = min(1.0, bg_dpi_cap / float(max(1, dpi)))
+
             if prof.jpeg_quality > 0:
                 bg_jpeg_q = prof.jpeg_quality
             if prof.jpx_rate > 0:
                 bg_jpx_rate = prof.jpx_rate
 
             bg_whiten = self._resolve_whiten_params(prof, effective_quality, is_mrc_bg=True)
-            bg_ratio = min(1.0, bg_dpi_cap / float(max(1, dpi)))
-            bw_px = max(24, int(round(w_px * bg_ratio)))
-            bh_px = max(24, int(round(h_px * bg_ratio)))
+            bw_px, bh_px = self._clamp_scaled_dims(w_px, h_px, bg_ratio, min_px=24)
 
             has_any_bg = page_info.has_iw44 or page_info.has_bgjp
             if has_any_bg:
@@ -1285,8 +1329,9 @@ class DjVuEngine:
             used_jpx = (bg_enc.pdf_filter == "JPXDecode") or (
                 fg_enc is not None and fg_enc.pdf_filter == "JPXDecode"
             )
+            out_mrc_dpi = manual_dpi if manual_dpi is not None else (mask_target_dpi if not need_native_mask else dpi)
             return _PageRenderOutcome(
-                subpages=[_SubPageResult(pdf_bytes=mrc_bytes, crop_norm=(0.0, 0.0, 1.0, 1.0), draw_box=draw_box, dpi=dpi)],
+                subpages=[_SubPageResult(pdf_bytes=mrc_bytes, crop_norm=(0.0, 0.0, 1.0, 1.0), draw_box=draw_box, dpi=out_mrc_dpi)],
                 fell_back=False,
                 used_mrc=True,
                 used_jpx=used_jpx,
@@ -1533,17 +1578,24 @@ class DjVuEngine:
             return None
 
         # --- Special Path: MRC Mask-Only (Extract 1-bit foreground text mask & drop background) ---
+        manual_dpi = prof.resolve_manual_dpi(dpi)
         if prof.mrc_mode == MrcMode.MASK_ONLY and page_info.has_sjbz:
-            mask_cap = prof.custom_mask_dpi if prof.custom_mask_dpi > 0 else dpi
-            if mask_cap >= dpi - 10:
+            if manual_dpi is not None:
+                mask_cap = manual_dpi
+                use_native_mask = abs(mask_cap - dpi) <= 5
+            else:
+                mask_cap = prof.custom_mask_dpi if prof.custom_mask_dpi > 0 else dpi
+                use_native_mask = mask_cap >= dpi - 10
+
+            if use_native_mask:
                 mask_im = self.render_page_image(
                     djvu_path, pno, max_width=0, max_height=0, mode="mask", fmt="pbm"
                 ).convert("1")
                 eff_dpi = dpi
             else:
-                ratio = min(1.0, mask_cap / float(max(1, dpi)))
-                mw = max(64, int(round(w_px * ratio)))
-                mh = max(64, int(round(h_px * ratio)))
+                raw_ratio = mask_cap / float(max(1, dpi))
+                ratio = raw_ratio if manual_dpi is not None else min(1.0, raw_ratio)
+                mw, mh = self._clamp_scaled_dims(w_px, h_px, ratio, min_px=64)
                 mask_g = self.render_page_image(
                     djvu_path, pno, max_width=mw, max_height=mh, mode="mask", fmt="pgm"
                 ).convert("L")
@@ -1566,14 +1618,21 @@ class DjVuEngine:
             and not has_geom
             and prof.color_mode != ColorMode.COLOR
         ):
-            target_mask_dpi = prof.custom_mask_dpi if prof.custom_mask_dpi > 0 else {
-                QualityPreset.MATCH_SOURCE: dpi,
-                QualityPreset.HIGH: dpi,
-                QualityPreset.STANDARD: 240,
-                QualityPreset.COMPACT: 160,
-                QualityPreset.ULTRA_COMPACT: 130,
-                QualityPreset.CUSTOM: dpi,
-            }[effective_quality]
+            target_mask_dpi = manual_dpi if manual_dpi is not None else (
+                prof.custom_mask_dpi if prof.custom_mask_dpi > 0 else {
+                    QualityPreset.MATCH_SOURCE: dpi,
+                    QualityPreset.HIGH: dpi,
+                    QualityPreset.STANDARD: 240,
+                    QualityPreset.COMPACT: 160,
+                    QualityPreset.ULTRA_COMPACT: 130,
+                    QualityPreset.CUSTOM: dpi,
+                }[effective_quality]
+            )
+            use_native_bitonal = (
+                abs(target_mask_dpi - dpi) <= 5
+                if manual_dpi is not None
+                else (dpi <= target_mask_dpi + 15)
+            )
 
             can_use_ddjvu_direct = (
                 page_info.has_dpi_metadata
@@ -1581,8 +1640,8 @@ class DjVuEngine:
                 and not prof.despeckle
                 and not prof.invert_colors
             )
-            native_bytes = run_ddjvu_pdf([]) if can_use_ddjvu_direct else None
-            if native_bytes is None:
+            native_bytes = run_ddjvu_pdf([]) if (can_use_ddjvu_direct and (use_native_bitonal or manual_dpi is None)) else None
+            if native_bytes is None and (use_native_bitonal or manual_dpi is None):
                 try:
                     pbm_im = self.render_page_image(
                         djvu_path, pno, max_width=0, max_height=0, mode="mask", fmt="pbm"
@@ -1595,7 +1654,7 @@ class DjVuEngine:
                 except Exception:
                     native_bytes = None
 
-            if dpi <= target_mask_dpi + 15 and native_bytes:
+            if use_native_bitonal and native_bytes:
                 return _PageRenderOutcome(
                     subpages=[_SubPageResult(pdf_bytes=native_bytes, draw_box=draw_box, dpi=dpi)]
                 )
@@ -1614,10 +1673,16 @@ class DjVuEngine:
                 despeckle=prof.despeckle,
                 invert=prof.invert_colors,
                 draw_box=draw_box,
+                allow_upscale=(manual_dpi is not None),
             )
+            if manual_dpi is not None and compact_g4:
+                return _PageRenderOutcome(
+                    subpages=[_SubPageResult(pdf_bytes=compact_g4, draw_box=draw_box, dpi=target_mask_dpi)]
+                )
             if native_bytes and compact_g4:
                 best = compact_g4 if len(compact_g4) < len(native_bytes) else native_bytes
-                return _PageRenderOutcome(subpages=[_SubPageResult(pdf_bytes=best, draw_box=draw_box, dpi=target_mask_dpi)])
+                out_d = target_mask_dpi if best is compact_g4 else dpi
+                return _PageRenderOutcome(subpages=[_SubPageResult(pdf_bytes=best, draw_box=draw_box, dpi=out_d)])
             if compact_g4 or native_bytes:
                 return _PageRenderOutcome(
                     subpages=[_SubPageResult(pdf_bytes=(compact_g4 or native_bytes), draw_box=draw_box, dpi=target_mask_dpi)]
@@ -1661,6 +1726,7 @@ class DjVuEngine:
             and abs(prof.contrast - 1.0) <= 0.02
             and abs(prof.gamma - 1.0) <= 0.02
             and not prof.invert_colors
+            and not prof.has_manual_resolution
             and prof.custom_bg_dpi == 0
             and prof.jpeg_quality == 0
         ):
@@ -1672,7 +1738,10 @@ class DjVuEngine:
 
         # --- Path 4: General Composite Raster Pipeline (IW44, Flattened MRC, B&W, Geometry, TIFF/CBZ) ---
         try:
-            if prof.color_mode == ColorMode.BW_1BIT:
+            if manual_dpi is not None:
+                target_dpi = manual_dpi
+                use_native_raster = abs(target_dpi - dpi) <= 5
+            elif prof.color_mode == ColorMode.BW_1BIT:
                 default_dpi = {
                     QualityPreset.MATCH_SOURCE: dpi,
                     QualityPreset.HIGH: dpi,
@@ -1682,6 +1751,7 @@ class DjVuEngine:
                     QualityPreset.CUSTOM: min(dpi, 240),
                 }[effective_quality]
                 target_dpi = min(dpi, prof.custom_mask_dpi) if prof.custom_mask_dpi > 0 else default_dpi
+                use_native_raster = target_dpi >= dpi - 5
             else:
                 default_dpi = {
                     QualityPreset.MATCH_SOURCE: dpi,
@@ -1692,15 +1762,16 @@ class DjVuEngine:
                     QualityPreset.CUSTOM: min(dpi, 200),
                 }[effective_quality]
                 target_dpi = min(dpi, prof.custom_bg_dpi) if prof.custom_bg_dpi > 0 else default_dpi
+                use_native_raster = target_dpi >= dpi - 5
 
-            if page_info.is_pure_bitonal and target_dpi >= dpi - 5:
+            if page_info.is_pure_bitonal and use_native_raster:
                 pil_img = self.render_page_image(djvu_path, pno, max_width=0, max_height=0, mode="mask", fmt="pbm")
-            elif target_dpi >= dpi - 5:
+            elif use_native_raster:
                 pil_img = self.render_page_image(djvu_path, pno, max_width=0, max_height=0)
             else:
-                s_ratio = min(1.0, target_dpi / float(max(1, dpi)))
-                rw = max(64, int(round(w_px * s_ratio)))
-                rh = max(64, int(round(h_px * s_ratio)))
+                raw_s_ratio = target_dpi / float(max(1, dpi))
+                s_ratio = raw_s_ratio if manual_dpi is not None else min(1.0, raw_s_ratio)
+                rw, rh = self._clamp_scaled_dims(w_px, h_px, s_ratio, min_px=64)
                 pil_img = self.render_page_image(djvu_path, pno, max_width=rw, max_height=rh)
 
             # In Ultra Compact non-B&W mode, downsample photo pages further after geometry
@@ -1716,6 +1787,7 @@ class DjVuEngine:
                 if (
                     effective_quality == QualityPreset.ULTRA_COMPACT
                     and prof.color_mode == ColorMode.AUTO
+                    and not prof.has_manual_resolution
                     and prof.custom_bg_dpi == 0
                     and work_part.mode != "1"
                     and not is_text_like_wavelet_page(work_part)
@@ -1822,6 +1894,8 @@ class DjVuEngine:
                 encoded_len = len(buf.getvalue())
                 disp = im_s.convert("RGB") if im_s.mode == "1" else im_s
                 tag = f"TIFF ({comp})"
+            if prof.has_manual_resolution and sub.dpi > 0:
+                tag = f"{tag} • {sub.dpi} DPI"
             if max(disp.size) > max_display_px:
                 disp.thumbnail((max_display_px, max_display_px), Image.Resampling.LANCZOS)
             return disp, encoded_len, tag
@@ -1833,13 +1907,15 @@ class DjVuEngine:
         pdoc = fitz.open("pdf", first_pdf)
         try:
             pg = pdoc[0]
-            scale = min(2.0, max_display_px / max(1.0, max(pg.rect.width, pg.rect.height)))
+            scale = min(3.0, max_display_px / max(1.0, max(pg.rect.width, pg.rect.height)))
             pix = pg.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
             disp = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         finally:
             pdoc.close()
 
         tag_parts: List[str] = []
+        if prof.has_manual_resolution and outcome.subpages and outcome.subpages[0].dpi > 0:
+            tag_parts.append(f"{outcome.subpages[0].dpi} DPI")
         if outcome.used_mrc:
             tag_parts.append("MRC")
         if outcome.used_jpx:

@@ -10,6 +10,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QImage,
+    QKeyEvent,
     QMouseEvent,
     QPainter,
     QPen,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -44,12 +46,14 @@ from .models import (
     BookmarkNode,
     ConversionOptions,
     DjVuFileInfo,
+    PageSizeMode,
     PageTextData,
     QueueItem,
-    estimate_pdf_size_bytes,
+    ResolutionMode,
     format_bytes,
 )
-from .workers import OutputPreviewWorker, PageTextWorker, ThumbnailRenderWorker
+from .output_preview_window import OutputPreviewWindow
+from .workers import PageTextWorker, ThumbnailRenderWorker
 
 
 class VirtualThumbnailGrid(QAbstractScrollArea):
@@ -330,9 +334,8 @@ class PreviewPanel(QFrame):
         self._current_options: Optional[ConversionOptions] = None
         self._current_page: int = 1
         self._token: int = 0
-        self._preview_token: int = 0
-        self._output_preview_enabled: bool = False
         self._cancel_flag: List[bool] = [False]
+        self._preview_window: Optional[OutputPreviewWindow] = None
 
         self._thumb_lru: OrderedDict[Tuple[str, int, int], QPixmap] = OrderedDict()
         self._pending_thumbs: Set[Tuple[str, int, int]] = set()
@@ -364,6 +367,50 @@ class PreviewPanel(QFrame):
         self.lbl_meta.setObjectName("SubtleText")
         root.addWidget(self.lbl_meta)
 
+        # Structured Incoming File Spec Card (shown when an inspected file is selected)
+        self.spec_card = QFrame()
+        self.spec_card.setObjectName("FileSpecCard")
+        self.spec_card.setStyleSheet(
+            "QFrame#FileSpecCard { background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; }"
+        )
+        sc_grid = QGridLayout(self.spec_card)
+        sc_grid.setContentsMargins(9, 6, 9, 6)
+        sc_grid.setHorizontalSpacing(12)
+        sc_grid.setVerticalSpacing(4)
+
+        def _make_spec_cell(key_text: str) -> tuple[QWidget, QLabel]:
+            cell = QWidget()
+            cell.setStyleSheet("background: transparent; border: none;")
+            h = QHBoxLayout(cell)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(4)
+            k_lbl = QLabel(f"{key_text}:")
+            k_lbl.setStyleSheet("font-size: 11px; font-weight: 600; color: #64748B;")
+            v_lbl = QLabel("—")
+            v_lbl.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #0F172A;")
+            h.addWidget(k_lbl)
+            h.addWidget(v_lbl, 1)
+            return cell, v_lbl
+
+        c_size, self.lbl_spec_size = _make_spec_cell("Size")
+        c_psize, self.lbl_spec_pagesize = _make_spec_cell("Page Size")
+        c_color, self.lbl_spec_color = _make_spec_cell("Color")
+        c_dpi, self.lbl_spec_dpi = _make_spec_cell("DPI")
+        c_ocr, self.lbl_spec_ocr = _make_spec_cell("Text")
+        c_struct, self.lbl_spec_struct = _make_spec_cell("Info")
+
+        sc_grid.addWidget(c_size, 0, 0)
+        sc_grid.addWidget(c_psize, 0, 1)
+        sc_grid.addWidget(c_color, 1, 0)
+        sc_grid.addWidget(c_dpi, 1, 1)
+        sc_grid.addWidget(c_ocr, 2, 0)
+        sc_grid.addWidget(c_struct, 2, 1)
+        sc_grid.setColumnStretch(0, 1)
+        sc_grid.setColumnStretch(1, 1)
+
+        self.spec_card.setVisible(False)
+        root.addWidget(self.spec_card)
+
         # Sub-tabs row (Pages | Bookmarks | Text)
         tab_bar = QFrame()
         tab_bar.setStyleSheet("border-bottom: 1px solid #E2E8F0;")
@@ -388,7 +435,8 @@ class PreviewPanel(QFrame):
         self.btn_output_preview.setCheckable(True)
         self.btn_output_preview.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_output_preview.setToolTip(
-            "Preview the actual converted output (color mode, 1-bit B&W, compression, margins, and page size in KB)"
+            "Open a separate resizable window previewing the actual converted output "
+            "(color mode, 1-bit B&W, compression, margins, and exact page size)"
         )
         self.btn_output_preview.setStyleSheet(
             "QPushButton { background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; border-radius: 5px; "
@@ -412,17 +460,9 @@ class PreviewPanel(QFrame):
         pages_layout.setContentsMargins(0, 2, 0, 0)
         pages_layout.setSpacing(4)
 
-        self.lbl_output_preview_bar = QLabel("")
-        self.lbl_output_preview_bar.setStyleSheet(
-            "font-size: 11px; font-weight: 600; color: #1E3A8A; background: #EEF4FC; "
-            "border: 1px solid #C8DDF8; border-radius: 5px; padding: 4px 8px;"
-        )
-        self.lbl_output_preview_bar.setVisible(False)
-        pages_layout.addWidget(self.lbl_output_preview_bar)
-
         self.pages_mode_stack = QStackedWidget()
 
-        # Mode 0: 4-column thumbnail grid (matches mockup 'Fit' view)
+        # Mode 0: 4-column thumbnail grid
         grid_frame = QFrame()
         grid_frame.setStyleSheet("QFrame { border: 1px solid #E2E8F0; border-radius: 6px; background: #FFFFFF; }")
         gf_lay = QVBoxLayout(grid_frame)
@@ -434,7 +474,23 @@ class PreviewPanel(QFrame):
         gf_lay.addWidget(self.grid_view)
         self.pages_mode_stack.addWidget(grid_frame)
 
-        # Mode 1: Single-page zoomable preview
+        # Mode 1: Single-page zoomable preview (with quick return bar to thumbnails)
+        single_container = QWidget()
+        single_lay = QVBoxLayout(single_container)
+        single_lay.setContentsMargins(0, 0, 0, 0)
+        single_lay.setSpacing(4)
+
+        single_top_bar = QHBoxLayout()
+        single_top_bar.setContentsMargins(0, 0, 0, 0)
+        btn_back_thumbs = QPushButton("← Back to Thumbnails")
+        btn_back_thumbs.setObjectName("IconNavButton")
+        btn_back_thumbs.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_back_thumbs.setToolTip("Return to the 4-up page thumbnail grid")
+        btn_back_thumbs.clicked.connect(lambda: self.cmb_zoom.setCurrentIndex(0))
+        single_top_bar.addWidget(btn_back_thumbs)
+        single_top_bar.addStretch(1)
+        single_lay.addLayout(single_top_bar)
+
         self.single_scroll = QScrollArea()
         self.single_scroll.setWidgetResizable(True)
         self.single_scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -442,7 +498,8 @@ class PreviewPanel(QFrame):
         self.lbl_single_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_single_image.setStyleSheet("background: #F8FAFC; padding: 10px; color: #475569;")
         self.single_scroll.setWidget(self.lbl_single_image)
-        self.pages_mode_stack.addWidget(self.single_scroll)
+        single_lay.addWidget(self.single_scroll, 1)
+        self.pages_mode_stack.addWidget(single_container)
 
         pages_layout.addWidget(self.pages_mode_stack, 1)
         self.stack.addWidget(pages_page)
@@ -519,6 +576,15 @@ class PreviewPanel(QFrame):
         txt_layout.addWidget(self.edit_page_text, 1)
         self.stack.addWidget(txt_page)
 
+        # Selected Page Live Metadata Strip
+        self.lbl_page_specs = QLabel("")
+        self.lbl_page_specs.setStyleSheet(
+            "font-size: 11px; color: #475569; background: #F8FAFC; border: 1px solid #E2E8F0; "
+            "border-radius: 5px; padding: 3px 8px;"
+        )
+        self.lbl_page_specs.setVisible(False)
+        root.addWidget(self.lbl_page_specs)
+
         # Bottom Navigation & Zoom Bar (matches mockup: [<]  Page 1 of 540  [>]   [Fit v])
         nav_row = QHBoxLayout()
         nav_row.setContentsMargins(0, 4, 0, 0)
@@ -546,9 +612,9 @@ class PreviewPanel(QFrame):
 
         nav_row.addSpacing(8)
         self.cmb_zoom = QComboBox()
-        self.cmb_zoom.addItems(["Fit", "Single Page", "100%", "150%", "200%"])
-        self.cmb_zoom.setFixedWidth(104)
-        self.cmb_zoom.setToolTip("Switch between 4-up Thumbnail Grid ('Fit') and Single-Page Zoom")
+        self.cmb_zoom.addItems(["Thumbnails", "Single Page", "100%", "150%", "200%"])
+        self.cmb_zoom.setFixedWidth(112)
+        self.cmb_zoom.setToolTip("Switch between 4-up Thumbnail Grid and Single-Page Zoom")
         self.cmb_zoom.currentIndexChanged.connect(self._on_zoom_mode_changed)
         nav_row.addWidget(self.cmb_zoom)
 
@@ -580,13 +646,14 @@ class PreviewPanel(QFrame):
             self.lbl_filename.setText("No file selected")
             self.lbl_filename.setToolTip("")
             self.lbl_meta.setText("Add DjVu files to inspect pages, bookmarks, and text")
+            self.lbl_meta.setVisible(True)
+            self.spec_card.setVisible(False)
             self.btn_tab_pages.setText("Pages (0)")
             self.btn_tab_bookmarks.setText("Bookmarks (0)")
             self.btn_tab_text.setText("Text")
             self.grid_view.set_document(0)
             self.lbl_single_image.setPixmap(QPixmap())
             self.lbl_single_image.setText("No page to display.")
-            self.lbl_output_preview_bar.setText("")
             self.tree_bookmarks.clear()
             self.lbl_bm_empty.setText("No embedded bookmarks found in this DjVu file.")
             self.bm_stack.setCurrentIndex(1)
@@ -595,6 +662,7 @@ class PreviewPanel(QFrame):
             self._set_neutral_text_badge("No file selected")
             self._current_page = 1
             self._update_nav_controls()
+            self._sync_preview_window_context()
             return
 
         self.lbl_filename.setText(item.filename)
@@ -607,12 +675,13 @@ class PreviewPanel(QFrame):
             self._cancel_pending()
             self._current_page = 1
             self.lbl_meta.setText("Inspecting DjVu structure...")
+            self.lbl_meta.setVisible(True)
+            self.spec_card.setVisible(False)
             self.btn_tab_pages.setText("Pages (…)")
             self.btn_tab_bookmarks.setText("Bookmarks (…)")
             self.grid_view.set_document(0, empty_message="Inspecting DjVu structure...")
             self.lbl_single_image.setPixmap(QPixmap())
             self.lbl_single_image.setText("Inspecting DjVu structure...")
-            self.lbl_output_preview_bar.setText("")
             self.tree_bookmarks.clear()
             self.lbl_bm_empty.setText("Inspecting DjVu structure...")
             self.bm_stack.setCurrentIndex(1)
@@ -620,6 +689,7 @@ class PreviewPanel(QFrame):
             self.edit_page_text.setPlaceholderText("Inspecting DjVu structure...")
             self._set_neutral_text_badge("Inspecting...")
             self._update_nav_controls()
+            self._sync_preview_window_context()
             return
 
         already_loaded = (
@@ -652,39 +722,134 @@ class PreviewPanel(QFrame):
             self._refresh_current_page_visual()
             if self.stack.currentIndex() == 2:
                 self._load_current_page_text()
+            self._sync_preview_window_context()
 
     def refresh_metadata_only(self, options: ConversionOptions) -> None:
-        """Refresh estimated output size, encoding metadata, and live Output Preview when options change."""
+        """Refresh estimated output size, incoming file spec card, and live Output Preview window when options change."""
         self._current_options = options
         item = self._current_item
         if item is None or item.info is None:
             return
         info = item.info
-        est = estimate_pdf_size_bytes(info, options)
-        fmt_ext = options.profile.output_format.value.upper()
-        meta = f"Pages: {info.page_count:,}   |   Est. {fmt_ext} size: {format_bytes(est)}"
-        if info.page_count > 0:
-            meta += f"   •   {info.encoding_summary}"
-        if item.has_override and item.profile_override is not None:
-            meta += f"   •   Override: {item.profile_override.name}"
-        self.lbl_meta.setText(meta)
+        if info.inspect_error or info.page_count <= 0:
+            self.lbl_meta.setText(info.inspect_error or "Empty or unreadable DjVu file")
+            self.lbl_meta.setVisible(True)
+            self.spec_card.setVisible(False)
+        else:
+            self.lbl_meta.setVisible(False)
+            self.spec_card.setVisible(True)
+
+            out_bytes, is_exact = item.effective_output_bytes(options)
+            fmt_ext = options.profile.output_format.value.upper()
+            src_str = format_bytes(info.file_size_bytes)
+            out_str = format_bytes(out_bytes)
+            approx_prefix = "" if is_exact else "~"
+            self.lbl_spec_size.setText(f"{src_str} → {approx_prefix}{out_str} {fmt_ext}")
+            kind_lbl = f"Actual {fmt_ext} output" if is_exact else f"Estimated {fmt_ext} output"
+            self.lbl_spec_size.setToolTip(
+                f"Incoming DjVu size: {src_str} ({info.file_size_bytes:,} bytes)\n"
+                f"{kind_lbl}: {out_str} ({out_bytes:,} bytes)"
+            )
+
+            prof = options.profile
+            if prof.page_size_mode != PageSizeMode.NATIVE:
+                out_ps = prof.page_size_mode.value.upper().replace("_", " ")
+                self.lbl_spec_pagesize.setText(f"{info.page_size_compact} → {out_ps}")
+                self.lbl_spec_pagesize.setToolTip(
+                    f"Source page size: {info.page_size_detailed}\nOutput override: {prof.page_size_mode.label}"
+                )
+            else:
+                self.lbl_spec_pagesize.setText(info.page_size_compact)
+                self.lbl_spec_pagesize.setToolTip(info.page_size_detailed)
+
+            self.lbl_spec_color.setText(info.color_compact)
+            self.lbl_spec_color.setToolTip(info.color_detailed)
+
+            rep_page, _ = info._dominant_page_sample()
+            px_part = f" ({rep_page.width}×{rep_page.height})" if rep_page else ""
+            if prof.resolution_mode == ResolutionMode.TARGET_DPI:
+                self.lbl_spec_dpi.setText(f"{info.dpi_compact} → {prof.target_dpi} DPI")
+                self.lbl_spec_dpi.setToolTip(
+                    f"Source resolution: {info.dpi_detailed}{px_part}\nTarget output override: {prof.target_dpi} DPI"
+                )
+            elif prof.resolution_mode == ResolutionMode.SCALE_PERCENT:
+                self.lbl_spec_dpi.setText(f"{info.dpi_compact} ({prof.resolution_scale_pct}%)")
+                self.lbl_spec_dpi.setToolTip(
+                    f"Source resolution: {info.dpi_detailed}{px_part}\nOutput scale override: {prof.resolution_scale_pct}%"
+                )
+            else:
+                self.lbl_spec_dpi.setText(f"{info.dpi_compact}{px_part}")
+                self.lbl_spec_dpi.setToolTip(info.dpi_detailed)
+
+            if info.has_searchable_text:
+                self.lbl_spec_ocr.setText(f"OCR {info.text_page_count:,}/{info.page_count:,} pp")
+                self.lbl_spec_ocr.setToolTip(
+                    f"Embedded searchable text layer on {info.text_page_count:,} of {info.page_count:,} page(s)"
+                )
+            else:
+                self.lbl_spec_ocr.setText("No OCR layer")
+                self.lbl_spec_ocr.setToolTip("No embedded TXTz/TXTa text chunks in source DjVu")
+
+            container_lbl = "Indirect" if info.is_indirect else "Bundled"
+            if item.has_override and item.profile_override is not None:
+                self.lbl_spec_struct.setText(f"Override: {item.profile_override.name}")
+                self.lbl_spec_struct.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #1D4ED8;")
+                self.lbl_spec_struct.setToolTip(
+                    f"Per-file profile override active: {item.profile_override.name}\n"
+                    f"Source container: {container_lbl} DjVu ({info.bookmark_count:,} bookmarks)"
+                )
+            else:
+                self.lbl_spec_struct.setText(f"{info.page_count:,} pp • {container_lbl}")
+                self.lbl_spec_struct.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #0F172A;")
+                self.lbl_spec_struct.setToolTip(
+                    f"{info.page_count:,} pages • {container_lbl} DjVu container • {info.bookmark_count:,} bookmarks"
+                )
+
         self.btn_tab_pages.setText(f"Pages ({info.page_count:,})")
         self.btn_tab_bookmarks.setText(f"Bookmarks ({info.bookmark_count:,})")
-        if self._output_preview_enabled and self.stack.currentIndex() == 0:
-            self._render_single_page_zoom()
+        self._update_nav_controls()
+        if self._preview_window is not None and self._preview_window.isVisible():
+            self._preview_window.refresh_options(options)
+
+    def _ensure_preview_window(self) -> OutputPreviewWindow:
+        if self._preview_window is None:
+            top_win = self.window()
+            icon = top_win.windowIcon() if top_win is not None else None
+            self._preview_window = OutputPreviewWindow(self.engine, window_icon=icon)
+            self._preview_window.page_changed.connect(self._on_preview_window_page_changed)
+            self._preview_window.window_closed.connect(self._on_preview_window_closed)
+        return self._preview_window
+
+    def _sync_preview_window_context(self) -> None:
+        if self._preview_window is not None and self._preview_window.isVisible():
+            self._preview_window.set_context(
+                self._current_item, self._current_page, self._current_options
+            )
 
     def _on_output_preview_toggled(self, checked: bool) -> None:
-        self._output_preview_enabled = checked
-        self.lbl_output_preview_bar.setVisible(checked)
         if checked:
-            if self.stack.currentIndex() != 0:
-                self._switch_subtab(0)
-            if self.cmb_zoom.currentIndex() == 0:
-                self.cmb_zoom.setCurrentIndex(1)
-            else:
-                self._render_single_page_zoom()
+            win = self._ensure_preview_window()
+            win.set_context(self._current_item, self._current_page, self._current_options)
+            win.show()
+            win.raise_()
+            win.activateWindow()
         else:
-            self._refresh_current_page_visual()
+            if self._preview_window is not None and self._preview_window.isVisible():
+                self._preview_window.close()
+
+    def _on_preview_window_page_changed(self, page_num: int) -> None:
+        self.set_current_page(page_num)
+
+    def _on_preview_window_closed(self) -> None:
+        if self.btn_output_preview.isChecked():
+            self.btn_output_preview.blockSignals(True)
+            self.btn_output_preview.setChecked(False)
+            self.btn_output_preview.blockSignals(False)
+
+    def close_preview_window(self) -> None:
+        """Close the detached Output Preview window when the main application exits."""
+        if self._preview_window is not None:
+            self._preview_window.close()
 
     def _cancel_pending(self) -> None:
         self._cancel_flag[0] = True
@@ -760,13 +925,17 @@ class PreviewPanel(QFrame):
         self._update_nav_controls()
         if self.stack.currentIndex() == 2:
             self._load_current_page_text()
+        if self._preview_window is not None and self._preview_window.isVisible():
+            self._preview_window.set_page(page_num)
 
     def _on_grid_page_double_clicked(self, page_num: int) -> None:
         self._current_page = page_num
-        # Switch zoom dropdown from 'Fit' (grid) to 'Single Page'
+        # Switch zoom dropdown from 'Thumbnails' (grid) to 'Single Page'
         if self.cmb_zoom.currentIndex() == 0:
             self.cmb_zoom.setCurrentIndex(1)
         self._update_nav_controls()
+        if self._preview_window is not None and self._preview_window.isVisible():
+            self._preview_window.set_page(page_num)
 
     def _on_bookmark_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
         p = int(item.data(0, Qt.ItemDataRole.UserRole) or 1)
@@ -798,12 +967,15 @@ class PreviewPanel(QFrame):
             self._refresh_current_page_visual()
         elif self.stack.currentIndex() == 2:
             self._load_current_page_text()
+        if self._preview_window is not None and self._preview_window.isVisible():
+            self._preview_window.set_page(self._current_page)
 
     def _update_nav_controls(self) -> None:
         info = self._current_item.info if self._current_item else None
         total = info.page_count if info else 0
-        if total <= 0:
+        if total <= 0 or info is None:
             self.lbl_page_indicator.setText("Page 0 of 0")
+            self.lbl_page_specs.setVisible(False)
             self.btn_prev_page.setEnabled(False)
             self.btn_next_page.setEnabled(False)
             return
@@ -811,14 +983,28 @@ class PreviewPanel(QFrame):
         self.btn_prev_page.setEnabled(self._current_page > 1)
         self.btn_next_page.setEnabled(self._current_page < total)
 
+        if 1 <= self._current_page <= len(info.pages):
+            pg = info.pages[self._current_page - 1]
+            self.lbl_page_specs.setText(f"Page {self._current_page:,}:  {pg.page_spec_summary}")
+            self.lbl_page_specs.setToolTip(
+                f"Page {self._current_page:,} of {total:,}\n"
+                f"Encoding: {pg.color_detail}\n"
+                f"Dimensions: {pg.page_size_detailed}\n"
+                f"Compressed chunk size: {format_bytes(pg.raw_bytes)}"
+            )
+            self.lbl_page_specs.setVisible(True)
+        else:
+            self.lbl_page_specs.setVisible(False)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape and self.cmb_zoom.currentIndex() > 0:
+            self.cmb_zoom.setCurrentIndex(0)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def _on_zoom_mode_changed(self, idx: int) -> None:
         if idx == 0:
-            if self._output_preview_enabled:
-                self.btn_output_preview.blockSignals(True)
-                self.btn_output_preview.setChecked(False)
-                self.btn_output_preview.blockSignals(False)
-                self._output_preview_enabled = False
-                self.lbl_output_preview_bar.setVisible(False)
             self.pages_mode_stack.setCurrentIndex(0)
             self.grid_view.set_selected_page(self._current_page, ensure_visible=True)
             self._schedule_visible_thumbnails()
@@ -895,28 +1081,6 @@ class PreviewPanel(QFrame):
         path_str = str(item.source_path)
         pno = self._current_page
 
-        if self._output_preview_enabled and self._current_options is not None:
-            self._preview_token += 1
-            ptok = self._preview_token
-            self.lbl_output_preview_bar.setVisible(True)
-            self.lbl_output_preview_bar.setText(f"Rendering Output Preview for Page {pno}…")
-            self.lbl_single_image.setPixmap(QPixmap())
-            self.lbl_single_image.setText(f"Rendering live output preview for Page {pno}…")
-            max_disp = max(req_w, req_h)
-            worker = OutputPreviewWorker(
-                engine=self.engine,
-                info=item.info,
-                page_number=pno,
-                options=self._current_options,
-                max_display_px=min(1500, max(500, max_disp)),
-                token=ptok,
-                cancel_flag=self._cancel_flag,
-            )
-            worker.signals.rendered.connect(self._on_output_preview_rendered)
-            worker.signals.failed.connect(self._on_output_preview_failed)
-            self._pool.start(worker)
-            return
-
         key = (path_str, pno, req_w)
         cached = self._thumb_lru.get(key)
         if cached is not None:
@@ -943,36 +1107,6 @@ class PreviewPanel(QFrame):
         worker.signals.rendered.connect(self._on_thumbnail_rendered)
         worker.signals.failed.connect(self._on_thumbnail_failed)
         self._pool.start(worker)
-
-    def _on_output_preview_rendered(
-        self, path_str: str, page_number: int, qimage: QImage, byte_len: int, tag: str, token: int
-    ) -> None:
-        if token != self._preview_token or not self._output_preview_enabled or self._current_item is None:
-            return
-        if str(self._current_item.source_path) != path_str or page_number != self._current_page:
-            return
-        pix = QPixmap.fromImage(qimage)
-        if self.cmb_zoom.currentText() == "Single Page":
-            vp_w = max(280, self.single_scroll.viewport().width() - 28)
-            vp_h = max(320, self.single_scroll.viewport().height() - 28)
-            if pix.width() > vp_w or pix.height() > vp_h:
-                pix = pix.scaled(
-                    vp_w,
-                    vp_h,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-        self.lbl_single_image.setText("")
-        self.lbl_single_image.setPixmap(pix)
-        self.lbl_output_preview_bar.setText(
-            f"Live Output Preview (Page {page_number})  •  Exact size: {format_bytes(byte_len)}  •  {tag}"
-        )
-
-    def _on_output_preview_failed(self, path_str: str, page_number: int, err: str, token: int) -> None:
-        if token != self._preview_token or not self._output_preview_enabled:
-            return
-        self.lbl_output_preview_bar.setText(f"Output Preview error on Page {page_number}")
-        self.lbl_single_image.setText(f"Could not render output preview for page {page_number}:\n{err}")
 
     def _on_thumbnail_rendered(
         self, path_str: str, page_number: int, max_w: int, qimage: QImage, token: int
