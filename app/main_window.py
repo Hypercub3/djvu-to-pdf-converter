@@ -10,10 +10,24 @@ import uuid
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QThreadPool, QTimer, Qt, QUrl
-from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QDragEnterEvent, QDropEvent, QIcon, QPixmap, QPainter, QColor, QFont
+from PySide6.QtCore import QItemSelectionModel, QThreadPool, QTimer, Qt, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QDesktopServices,
+    QDragEnterEvent,
+    QDropEvent,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPixmap,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -135,6 +149,7 @@ class MainWindow(QMainWindow):
 
         self.items: List[QueueItem] = []
         self._item_by_id: Dict[str, QueueItem] = {}
+        self._copied_override_profile: Optional[OutputProfile] = None
 
         self._inspect_pool = QThreadPool(self)
         self._inspect_pool.setMaxThreadCount(3)
@@ -342,12 +357,16 @@ class MainWindow(QMainWindow):
         self.tbl_queue.verticalHeader().setDefaultSectionSize(34)
         self.tbl_queue.setWordWrap(False)
         self.tbl_queue.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.tbl_queue.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tbl_queue.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tbl_queue.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tbl_queue.setShowGrid(False)
         self.tbl_queue.setAlternatingRowColors(False)
         self.tbl_queue.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tbl_queue.customContextMenuRequested.connect(self._show_queue_context_menu)
+
+        self.del_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.tbl_queue)
+        self.del_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self.del_shortcut.activated.connect(self.remove_selected_items)
 
         self.chk_delegate = CheckboxCellDelegate(self.tbl_queue)
         self.chk_delegate.toggled.connect(self._on_row_checkbox_toggled)
@@ -942,7 +961,8 @@ class MainWindow(QMainWindow):
         if ps_data == "open_custom_pagesize" or dpi_data == "open_customize":
             # Restore combo display first in case the user cancels the dialog
             self._apply_active_profile_to_main_controls()
-            self._open_customize_dialog()
+            target_tab = 1 if dpi_data == "open_customize" else 2
+            self._open_customize_dialog(initial_tab=target_tab)
             return
 
         p = self.active_profile
@@ -1016,15 +1036,17 @@ class MainWindow(QMainWindow):
         self._persist_profile_state()
         self._on_options_changed()
 
-    def _open_customize_dialog(self) -> None:
+    def _open_customize_dialog(self, initial_tab: int = 0) -> None:
         if self._batch_worker is not None:
             return
+        tab_idx = initial_tab if isinstance(initial_tab, int) and not isinstance(initial_tab, bool) else 0
         dlg = OutputCustomizationDialog(
             profile_manager=self.profile_manager,
             current_profile=self.active_profile,
             parent=self,
             jbig2_available=self.engine.is_jbig2_available(),
             djvulibre_dir=self.engine.djvulibre_dir,
+            initial_tab=tab_idx,
         )
         accepted = dlg.exec() == QDialog.DialogCode.Accepted
         # Always persist any custom profile additions/deletions made in the dialog
@@ -1189,95 +1211,494 @@ class MainWindow(QMainWindow):
             self._update_header_checkbox()
             self._refresh_all_summaries()
 
+    def _selected_queue_rows(self) -> List[int]:
+        sel_model = self.tbl_queue.selectionModel()
+        if sel_model is not None:
+            rows = sorted(
+                {idx.row() for idx in sel_model.selectedRows() if 0 <= idx.row() < len(self.items)}
+            )
+            if rows:
+                return rows
+        cur = self.tbl_queue.currentRow()
+        return [cur] if 0 <= cur < len(self.items) else []
+
+    def _active_preview_row(self) -> int:
+        sel_rows = self._selected_queue_rows()
+        cur = self.tbl_queue.currentRow()
+        if cur in sel_rows:
+            return cur
+        return sel_rows[0] if sel_rows else -1
+
+    def _select_queue_rows_by_ids(
+        self, selected_ids: List[str], current_id: Optional[str] = None
+    ) -> None:
+        id_set = set(selected_ids)
+        sel_model = self.tbl_queue.selectionModel()
+        self.tbl_queue.blockSignals(True)
+        try:
+            self.tbl_queue.clearSelection()
+            first_match = -1
+            cur_row = -1
+            for r, it in enumerate(self.items):
+                if it.id in id_set:
+                    if first_match < 0:
+                        first_match = r
+                    if sel_model is not None:
+                        idx = self.tbl_queue.model().index(r, 0)
+                        sel_model.select(
+                            idx,
+                            QItemSelectionModel.SelectionFlag.Select
+                            | QItemSelectionModel.SelectionFlag.Rows,
+                        )
+                if current_id and it.id == current_id:
+                    cur_row = r
+            target_cur = cur_row if cur_row >= 0 else first_match
+            if target_cur >= 0 and sel_model is not None:
+                c_idx = self.tbl_queue.model().index(target_cur, 1)
+                sel_model.setCurrentIndex(c_idx, QItemSelectionModel.SelectionFlag.NoUpdate)
+        finally:
+            self.tbl_queue.blockSignals(False)
+        self._on_queue_selection_changed()
+
     def _show_queue_context_menu(self, pos) -> None:
-        idx = self.tbl_queue.indexAt(pos)
-        if not idx.isValid():
+        if not self.items:
             return
-        row = idx.row()
-        if row < 0 or row >= len(self.items):
-            return
-        item = self.items[row]
+        clicked_idx = self.tbl_queue.indexAt(pos)
+        sel_rows = self._selected_queue_rows()
+        if clicked_idx.isValid():
+            clicked_row = clicked_idx.row()
+            if 0 <= clicked_row < len(self.items) and clicked_row not in sel_rows:
+                self.tbl_queue.selectRow(clicked_row)
+                sel_rows = [clicked_row]
+        else:
+            clicked_row = -1
+
+        sel_items = [self.items[r] for r in sel_rows]
+        n_sel = len(sel_rows)
+        primary_row = (
+            clicked_row
+            if 0 <= clicked_row < len(self.items)
+            else (sel_rows[0] if sel_rows else -1)
+        )
+        primary_item = self.items[primary_row] if primary_row >= 0 else None
         is_idle = self._batch_worker is None
+        target_sfx = f" ({n_sel} files)" if n_sel > 1 else ""
+
         menu = QMenu(self)
 
-        prof_menu = menu.addMenu("Assign Profile Override")
-        prof_menu.setEnabled(is_idle)
+        # --- 1. Convert Selected Now & Output Preview ---
+        if n_sel > 0:
+            conv_lbl = (
+                f"▶  Convert {n_sel} Selected Files Now"
+                if n_sel > 1
+                else "▶  Convert This File Now"
+            )
+            act_conv_now = QAction(conv_lbl, self)
+            f_bold = QFont(menu.font())
+            f_bold.setWeight(QFont.Weight.DemiBold)
+            act_conv_now.setFont(f_bold)
+            can_conv_sel = (
+                is_idle
+                and self.engine.is_available()
+                and any(
+                    it.info is not None and not it.info.inspect_error and it.page_count > 0
+                    for it in sel_items
+                )
+            )
+            act_conv_now.setEnabled(can_conv_sel)
+            act_conv_now.triggered.connect(lambda: self._convert_selected_rows_now(list(sel_rows)))
+            menu.addAction(act_conv_now)
 
-        act_global = QAction("Use Global Active Profile (No Override)", self)
-        act_global.setCheckable(True)
-        act_global.setChecked(item.profile_override is None)
-        act_global.triggered.connect(lambda: self._set_item_profile_override(row, None))
-        prof_menu.addAction(act_global)
-        prof_menu.addSeparator()
+            act_out_prev = QAction("Open in Output Preview", self)
+            can_prev = (
+                primary_item is not None
+                and primary_item.info is not None
+                and not primary_item.info.inspect_error
+                and primary_item.page_count > 0
+            )
+            act_out_prev.setEnabled(can_prev)
+            act_out_prev.triggered.connect(lambda: self._open_row_in_output_preview(primary_row))
+            menu.addAction(act_out_prev)
+            menu.addSeparator()
 
-        for p in self.profile_manager.builtin_profiles():
-            act_p = QAction(p.name, self)
-            act_p.setCheckable(True)
-            act_p.setChecked(item.profile_override is not None and item.profile_override.id == p.id)
-            act_p.triggered.connect(lambda _c=False, r=row, pr=p: self._set_item_profile_override(r, pr.clone()))
-            prof_menu.addAction(act_p)
+            # --- 2. Bulk Profile Overrides, Quick Overrides & Copy/Paste ---
+            prof_menu = menu.addMenu(f"Assign Profile Override{target_sfx}")
+            prof_menu.setEnabled(is_idle)
 
-        custom_profs = self.profile_manager.custom_profiles()
-        if custom_profs:
+            act_global = QAction("Use Global Active Profile (No Override)", self)
+            act_global.setCheckable(True)
+            act_global.setChecked(all(it.profile_override is None for it in sel_items))
+            act_global.triggered.connect(lambda: self._set_rows_profile_override(list(sel_rows), None))
+            prof_menu.addAction(act_global)
             prof_menu.addSeparator()
-            act_hdr = QAction("Custom", self)
-            act_hdr.setEnabled(False)
-            hdr_f = QFont(prof_menu.font())
-            hdr_f.setWeight(QFont.Weight.Bold)
-            act_hdr.setFont(hdr_f)
-            prof_menu.addAction(act_hdr)
-            for p in custom_profs:
+
+            for p in self.profile_manager.builtin_profiles():
                 act_p = QAction(p.name, self)
                 act_p.setCheckable(True)
-                act_p.setChecked(item.profile_override is not None and item.profile_override.id == p.id)
-                act_p.triggered.connect(lambda _c=False, r=row, pr=p: self._set_item_profile_override(r, pr.clone()))
+                act_p.setChecked(
+                    all(it.profile_override is not None and it.profile_override.id == p.id for it in sel_items)
+                )
+                act_p.triggered.connect(
+                    lambda _c=False, rs=list(sel_rows), pr=p: self._set_rows_profile_override(rs, pr.clone())
+                )
                 prof_menu.addAction(act_p)
 
-        act_custom = QAction("Customize Settings for This File...", self)
-        act_custom.setEnabled(is_idle)
-        act_custom.triggered.connect(lambda: self._customize_single_item(row))
-        menu.addAction(act_custom)
+            custom_profs = self.profile_manager.custom_profiles()
+            if custom_profs:
+                prof_menu.addSeparator()
+                act_hdr = QAction("Custom", self)
+                act_hdr.setEnabled(False)
+                hdr_f = QFont(prof_menu.font())
+                hdr_f.setWeight(QFont.Weight.Bold)
+                act_hdr.setFont(hdr_f)
+                prof_menu.addAction(act_hdr)
+                for p in custom_profs:
+                    act_p = QAction(p.name, self)
+                    act_p.setCheckable(True)
+                    act_p.setChecked(
+                        all(it.profile_override is not None and it.profile_override.id == p.id for it in sel_items)
+                    )
+                    act_p.triggered.connect(
+                        lambda _c=False, rs=list(sel_rows), pr=p: self._set_rows_profile_override(rs, pr.clone())
+                    )
+                    prof_menu.addAction(act_p)
 
-        act_range = QAction("Set Custom Page Range...", self)
-        act_range.setEnabled(is_idle)
-        act_range.triggered.connect(lambda: self._set_item_page_range(row))
-        menu.addAction(act_range)
+            # Quick Override Submenu (per-file Quality, Color Mode, Page Size, Resolution, Format)
+            quick_menu = menu.addMenu(f"Quick Override{target_sfx}")
+            quick_menu.setEnabled(is_idle)
 
-        if item.has_override:
+            qm_qual = quick_menu.addMenu("Output Quality")
+            for qp in (
+                QualityPreset.MATCH_SOURCE,
+                QualityPreset.HIGH,
+                QualityPreset.STANDARD,
+                QualityPreset.COMPACT,
+                QualityPreset.ULTRA_COMPACT,
+            ):
+                aq = QAction(qp.label, self)
+                aq.triggered.connect(
+                    lambda _c=False, rs=list(sel_rows), val=qp: self._apply_quick_field_override(
+                        rs, quality=val
+                    )
+                )
+                qm_qual.addAction(aq)
+
+            qm_col = quick_menu.addMenu("Color Mode")
+            for cm in (ColorMode.AUTO, ColorMode.COLOR, ColorMode.GRAYSCALE, ColorMode.BW_1BIT):
+                ac = QAction(cm.label, self)
+                ac.triggered.connect(
+                    lambda _c=False, rs=list(sel_rows), val=cm: self._apply_quick_field_override(
+                        rs, color_mode=val
+                    )
+                )
+                qm_col.addAction(ac)
+
+            qm_ps = quick_menu.addMenu("Page Size")
+            for pm in (
+                PageSizeMode.NATIVE,
+                PageSizeMode.LETTER,
+                PageSizeMode.A4,
+                PageSizeMode.LEGAL,
+                PageSizeMode.TRADE_6X9,
+            ):
+                ap = QAction(pm.label, self)
+                ap.triggered.connect(
+                    lambda _c=False, rs=list(sel_rows), val=pm: self._apply_quick_field_override(
+                        rs, page_size_mode=val
+                    )
+                )
+                qm_ps.addAction(ap)
+
+            qm_dpi = quick_menu.addMenu("Resolution")
+            act_dpi_auto = QAction("Auto (Use Preset Caps)", self)
+            act_dpi_auto.triggered.connect(
+                lambda _c=False, rs=list(sel_rows): self._apply_quick_field_override(rs, target_dpi=0)
+            )
+            qm_dpi.addAction(act_dpi_auto)
+            qm_dpi.addSeparator()
+            for dpi_v in (150, 200, 300, 400, 600):
+                ad = QAction(f"{dpi_v} DPI Target", self)
+                ad.triggered.connect(
+                    lambda _c=False, rs=list(sel_rows), val=dpi_v: self._apply_quick_field_override(
+                        rs, target_dpi=val
+                    )
+                )
+                qm_dpi.addAction(ad)
+
+            qm_fmt = quick_menu.addMenu("Output Format")
+            for ofmt in (OutputFormat.PDF, OutputFormat.TIFF, OutputFormat.CBZ, OutputFormat.TXT):
+                af = QAction(ofmt.label, self)
+                af.triggered.connect(
+                    lambda _c=False, rs=list(sel_rows), val=ofmt: self._apply_quick_field_override(
+                        rs, output_format=val
+                    )
+                )
+                qm_fmt.addAction(af)
+
+            cust_lbl = (
+                f"Customize Settings for {n_sel} Selected Files..."
+                if n_sel > 1
+                else "Customize Settings for This File..."
+            )
+            act_custom = QAction(cust_lbl, self)
+            act_custom.setEnabled(is_idle)
+            act_custom.triggered.connect(lambda: self._customize_rows(list(sel_rows)))
+            menu.addAction(act_custom)
+
+            act_range = QAction(f"Set Custom Page Range{target_sfx}...", self)
+            act_range.setEnabled(is_idle)
+            act_range.triggered.connect(lambda: self._set_rows_page_range(list(sel_rows)))
+            menu.addAction(act_range)
+
+            act_copy_ov = QAction("Copy Override Settings", self)
+            act_copy_ov.setEnabled(
+                primary_item is not None and primary_item.profile_override is not None
+            )
+            act_copy_ov.triggered.connect(lambda: self._copy_override_from_row(primary_row))
+            menu.addAction(act_copy_ov)
+
+            paste_name = (
+                f" ({self._copied_override_profile.name})"
+                if self._copied_override_profile is not None
+                else ""
+            )
+            act_paste_ov = QAction(f"Paste Override Settings{paste_name}{target_sfx}", self)
+            act_paste_ov.setEnabled(is_idle and self._copied_override_profile is not None)
+            act_paste_ov.triggered.connect(lambda: self._paste_override_to_rows(list(sel_rows)))
+            menu.addAction(act_paste_ov)
+
+            if any(it.has_override for it in sel_items):
+                act_clear_ov = QAction(f"Clear File Overrides{target_sfx}", self)
+                act_clear_ov.setEnabled(is_idle)
+                act_clear_ov.triggered.connect(lambda: self._set_rows_profile_override(list(sel_rows), None))
+                menu.addAction(act_clear_ov)
+
             menu.addSeparator()
-            act_clear = QAction("Clear File Overrides", self)
-            act_clear.setEnabled(is_idle)
-            act_clear.triggered.connect(lambda: self._set_item_profile_override(row, None))
-            menu.addAction(act_clear)
 
-        menu.addSeparator()
-        act_reveal = QAction("Show Source in Explorer", self)
-        act_reveal.setEnabled(item.source_path.exists())
-        act_reveal.triggered.connect(lambda _c=False, p=item.source_path: self._reveal_in_explorer(p))
-        menu.addAction(act_reveal)
+            # --- 3. Checkboxes, Queue Reordering & Re-inspection ---
+            act_chk_on = QAction(f"Check Selected{target_sfx}", self)
+            act_chk_on.setEnabled(any(not it.checked for it in sel_items))
+            act_chk_on.triggered.connect(lambda: self._set_rows_checked(list(sel_rows), True))
+            menu.addAction(act_chk_on)
+
+            act_chk_off = QAction(f"Uncheck Selected{target_sfx}", self)
+            act_chk_off.setEnabled(any(it.checked for it in sel_items))
+            act_chk_off.triggered.connect(lambda: self._set_rows_checked(list(sel_rows), False))
+            menu.addAction(act_chk_off)
+
+            act_chk_only = QAction(f"Check Only Selected{target_sfx}", self)
+            act_chk_only.setEnabled(len(self.items) > n_sel or any(not it.checked for it in sel_items))
+            act_chk_only.triggered.connect(lambda: self._check_only_rows(list(sel_rows)))
+            menu.addAction(act_chk_only)
+
+            move_menu = menu.addMenu(f"Move in Queue{target_sfx}")
+            move_menu.setEnabled(is_idle and len(self.items) > 1)
+            can_move_up = is_idle and any(r > idx_i for idx_i, r in enumerate(sel_rows))
+            can_move_down = is_idle and any(
+                r < len(self.items) - (n_sel - idx_i) for idx_i, r in enumerate(sel_rows)
+            )
+
+            act_mv_top = QAction("Move to Top", self)
+            act_mv_top.setEnabled(can_move_up)
+            act_mv_top.triggered.connect(lambda: self._move_rows_in_queue(list(sel_rows), "top"))
+            move_menu.addAction(act_mv_top)
+
+            act_mv_up = QAction("Move Up", self)
+            act_mv_up.setEnabled(can_move_up)
+            act_mv_up.triggered.connect(lambda: self._move_rows_in_queue(list(sel_rows), "up"))
+            move_menu.addAction(act_mv_up)
+
+            act_mv_down = QAction("Move Down", self)
+            act_mv_down.setEnabled(can_move_down)
+            act_mv_down.triggered.connect(lambda: self._move_rows_in_queue(list(sel_rows), "down"))
+            move_menu.addAction(act_mv_down)
+
+            act_mv_bot = QAction("Move to Bottom", self)
+            act_mv_bot.setEnabled(can_move_down)
+            act_mv_bot.triggered.connect(lambda: self._move_rows_in_queue(list(sel_rows), "bottom"))
+            move_menu.addAction(act_mv_bot)
+
+            act_reinspect = QAction(f"Re-inspect Selected{target_sfx}", self)
+            act_reinspect.setEnabled(is_idle and self.engine.is_available())
+            act_reinspect.triggered.connect(lambda: self._reinspect_rows(list(sel_rows)))
+            menu.addAction(act_reinspect)
+
+            menu.addSeparator()
+
+            # --- 4. Open, Explorer & Clipboard Utilities ---
+            act_open_src = QAction("Open Source DjVu", self)
+            act_open_src.setEnabled(primary_item is not None and primary_item.source_path.is_file())
+            act_open_src.triggered.connect(
+                lambda: self._open_file(primary_item.source_path) if primary_item else None
+            )
+            menu.addAction(act_open_src)
+
+            act_reveal_src = QAction("Show Source in Explorer", self)
+            act_reveal_src.setEnabled(primary_item is not None and primary_item.source_path.exists())
+            act_reveal_src.triggered.connect(
+                lambda: self._reveal_in_explorer(primary_item.source_path) if primary_item else None
+            )
+            menu.addAction(act_reveal_src)
+
+            has_out = bool(
+                primary_item is not None
+                and primary_item.result.output_path is not None
+                and primary_item.result.output_path.is_file()
+            )
+            if has_out and primary_item is not None and primary_item.result.output_path is not None:
+                out_p = primary_item.result.output_path
+                act_open_out = QAction("Open Converted Output", self)
+                act_open_out.triggered.connect(lambda _c=False, p=out_p: self._open_file(p))
+                menu.addAction(act_open_out)
+
+                act_reveal_out = QAction("Show Output in Explorer", self)
+                act_reveal_out.triggered.connect(lambda _c=False, p=out_p: self._reveal_in_explorer(p))
+                menu.addAction(act_reveal_out)
+
+            copy_path_lbl = f"Copy File Paths ({n_sel})" if n_sel > 1 else "Copy File Path"
+            act_copy_paths = QAction(copy_path_lbl, self)
+            act_copy_paths.triggered.connect(lambda: self._copy_paths_for_rows(list(sel_rows)))
+            menu.addAction(act_copy_paths)
+
+            menu.addSeparator()
+
+        # --- 5. Remove Selected & Queue Cleanup ---
+        if n_sel > 0:
+            rem_lbl = f"Remove Selected ({n_sel})" if n_sel > 1 else "Remove from Queue"
+            act_rem_sel = QAction(rem_lbl, self)
+            act_rem_sel.setShortcut(QKeySequence(Qt.Key.Key_Delete))
+            act_rem_sel.setEnabled(is_idle)
+            act_rem_sel.triggered.connect(lambda: self._remove_rows(list(sel_rows)))
+            menu.addAction(act_rem_sel)
+
+        failed_rows = [
+            i for i, it in enumerate(self.items)
+            if it.status == QueueStatus.FAILED
+            or (it.info is not None and (it.info.inspect_error or it.page_count <= 0))
+        ]
+        completed_rows = [
+            i for i, it in enumerate(self.items) if it.status == QueueStatus.COMPLETED
+        ]
+
+        act_rem_failed = QAction(
+            f"Remove Failed Files ({len(failed_rows)})" if failed_rows else "Remove Failed Files",
+            self,
+        )
+        act_rem_failed.setEnabled(is_idle and len(failed_rows) > 0)
+        act_rem_failed.triggered.connect(lambda: self._remove_rows(failed_rows))
+        menu.addAction(act_rem_failed)
+
+        act_rem_comp = QAction(
+            f"Remove Completed Files ({len(completed_rows)})"
+            if completed_rows
+            else "Remove Completed Files",
+            self,
+        )
+        act_rem_comp.setEnabled(is_idle and len(completed_rows) > 0)
+        act_rem_comp.triggered.connect(lambda: self._remove_rows(completed_rows))
+        menu.addAction(act_rem_comp)
 
         menu.exec(self.tbl_queue.viewport().mapToGlobal(pos))
 
-    def _set_item_profile_override(self, row: int, profile: Optional[OutputProfile]) -> None:
-        if row < 0 or row >= len(self.items):
-            return
-        self.items[row].profile_override = profile.clone() if profile is not None else None
-        self.items[row].options_dirty = True
-        self._update_row_widgets(row)
-        if self.tbl_queue.currentRow() == row:
-            self.preview_panel.refresh_metadata_only(self.options_for_item(self.items[row]))
+    # --- Bulk & Per-File Context Menu Handlers ---
+
+    def _refresh_after_rows_override_change(self, rows: List[int]) -> None:
+        for r in rows:
+            if 0 <= r < len(self.items):
+                self._update_row_widgets(r)
+        prev_row = self._active_preview_row()
+        if prev_row in rows and 0 <= prev_row < len(self.items):
+            self.preview_panel.refresh_metadata_only(self.options_for_item(self.items[prev_row]))
         self._refresh_all_summaries()
 
-    def _customize_single_item(self, row: int) -> None:
-        if row < 0 or row >= len(self.items) or self._batch_worker is not None:
+    def _set_rows_profile_override(
+        self, rows: List[int], profile: Optional[OutputProfile]
+    ) -> None:
+        if self._batch_worker is not None or not rows:
             return
-        item = self.items[row]
-        base = item.profile_override if item.profile_override is not None else self.active_profile
+        for r in rows:
+            if 0 <= r < len(self.items):
+                self.items[r].profile_override = profile.clone() if profile is not None else None
+                self.items[r].options_dirty = True
+        self._refresh_after_rows_override_change(rows)
+
+    def _apply_quick_field_override(
+        self,
+        rows: List[int],
+        quality: Optional[QualityPreset] = None,
+        color_mode: Optional[ColorMode] = None,
+        page_size_mode: Optional[PageSizeMode] = None,
+        target_dpi: Optional[int] = None,
+        output_format: Optional[OutputFormat] = None,
+    ) -> None:
+        if self._batch_worker is not None or not rows:
+            return
+        for r in rows:
+            if not (0 <= r < len(self.items)):
+                continue
+            it = self.items[r]
+            ov = (
+                it.profile_override.clone()
+                if it.profile_override is not None
+                else self.active_profile.clone(
+                    new_id="quick_override", new_name="Quick Override", is_builtin=False
+                )
+            )
+            ov.is_builtin = False
+            if ov.id == DEFAULT_PROFILE_ID or any(
+                b.id == ov.id for b in self.profile_manager.builtin_profiles()
+            ):
+                ov.id = "quick_override"
+
+            if quality is not None:
+                ov.quality = quality
+            if color_mode is not None:
+                ov.color_mode = color_mode
+            if page_size_mode is not None:
+                ov.page_size_mode = page_size_mode
+            if target_dpi is not None:
+                if target_dpi <= 0:
+                    ov.resolution_mode = ResolutionMode.AUTO
+                    ov.custom_mask_dpi = 0
+                    ov.custom_bg_dpi = 0
+                else:
+                    ov.resolution_mode = ResolutionMode.TARGET_DPI
+                    ov.target_dpi = target_dpi
+            if output_format is not None:
+                ov.output_format = output_format
+
+            if not ov.page_range.strip() and ov.matches_settings(self.active_profile):
+                it.profile_override = None
+            else:
+                if ov.id == "quick_override":
+                    tags = [t for t in ov.short_summary_tags() if not t.startswith("Pages:")]
+                    if ov.quality != self.active_profile.quality:
+                        tags.insert(0, ov.quality.label)
+                    ov.name = " • ".join(tags[:3]) if tags else ov.quality.label
+                it.profile_override = ov
+            it.options_dirty = True
+        self._refresh_after_rows_override_change(rows)
+
+    def _customize_rows(self, rows: List[int]) -> None:
+        valid_rows = [r for r in rows if 0 <= r < len(self.items)]
+        if not valid_rows or self._batch_worker is not None:
+            return
+        first_item = self.items[valid_rows[0]]
+        base = (
+            first_item.profile_override
+            if first_item.profile_override is not None
+            else self.active_profile
+        )
+        title_label = (
+            first_item.filename
+            if len(valid_rows) == 1
+            else f"{len(valid_rows)} Selected Files"
+        )
         dlg = OutputCustomizationDialog(
             profile_manager=self.profile_manager,
             current_profile=base,
             parent=self,
-            per_file_name=item.filename,
+            per_file_name=title_label,
             jbig2_available=self.engine.is_jbig2_available(),
             djvulibre_dir=self.engine.djvulibre_dir,
         )
@@ -1285,37 +1706,191 @@ class MainWindow(QMainWindow):
         self._populate_quick_profile_combo(select_id=self.active_profile.id)
         self._persist_profile_state()
         if accepted:
-            item.profile_override = dlg.result_profile
-            item.options_dirty = True
-            self._update_row_widgets(row)
-            if self.tbl_queue.currentRow() == row:
-                self.preview_panel.refresh_metadata_only(self.options_for_item(item))
-            self._refresh_all_summaries()
+            res_prof = dlg.result_profile
+            # If user tweaked a built-in profile without saving as custom, summarize its active tags
+            matched_saved = self.profile_manager.get_by_id(res_prof.id)
+            if matched_saved is not None and not res_prof.matches_settings(matched_saved):
+                tags = [t for t in res_prof.short_summary_tags() if not t.startswith("Pages:")]
+                res_prof = res_prof.clone(
+                    new_id="custom_override",
+                    new_name=f"{res_prof.name} ({', '.join(tags[:2])})" if tags else f"{res_prof.name}*",
+                    is_builtin=False,
+                )
+            for r in valid_rows:
+                self.items[r].profile_override = res_prof.clone()
+                self.items[r].options_dirty = True
+            self._refresh_after_rows_override_change(valid_rows)
 
-    def _set_item_page_range(self, row: int) -> None:
-        if row < 0 or row >= len(self.items) or self._batch_worker is not None:
+    def _set_rows_page_range(self, rows: List[int]) -> None:
+        valid_rows = [r for r in rows if 0 <= r < len(self.items)]
+        if not valid_rows or self._batch_worker is not None:
             return
-        item = self.items[row]
-        cur_p = item.profile_override.clone() if item.profile_override is not None else self.active_profile.clone()
+        first_item = self.items[valid_rows[0]]
+        cur_range = (
+            first_item.profile_override.page_range
+            if first_item.profile_override is not None
+            else self.active_profile.page_range
+        )
+        hdr_title = (
+            f"Page Range — {first_item.filename}"
+            if len(valid_rows) == 1
+            else f"Page Range — {len(valid_rows)} Selected Files"
+        )
+        page_hint = (
+            f"out of {first_item.page_count or '?'}"
+            if len(valid_rows) == 1
+            else f"for {len(valid_rows)} selected files"
+        )
         txt, ok = QInputDialog.getText(
             self,
-            f"Page Range — {item.filename}",
-            f"Enter pages to convert out of {item.page_count or '?'} (leave blank for all):\n"
+            hdr_title,
+            f"Enter pages to convert {page_hint} (leave blank for all):\n"
             "Examples: 1-20, 25, 30-end, odd, even",
-            text=cur_p.page_range,
+            text=cur_range,
         )
         if not ok:
             return
-        cur_p.page_range = txt.strip()
-        if not cur_p.page_range and cur_p.matches_settings(self.active_profile):
-            item.profile_override = None
-        else:
-            item.profile_override = cur_p
-        item.options_dirty = True
-        self._update_row_widgets(row)
-        if self.tbl_queue.currentRow() == row:
-            self.preview_panel.refresh_metadata_only(self.options_for_item(item))
+        clean_range = txt.strip()
+        for r in valid_rows:
+            it = self.items[r]
+            cur_p = (
+                it.profile_override.clone()
+                if it.profile_override is not None
+                else self.active_profile.clone()
+            )
+            cur_p.page_range = clean_range
+            if not cur_p.page_range and cur_p.matches_settings(self.active_profile):
+                it.profile_override = None
+            else:
+                it.profile_override = cur_p
+            it.options_dirty = True
+        self._refresh_after_rows_override_change(valid_rows)
+
+    def _copy_override_from_row(self, row: int) -> None:
+        if 0 <= row < len(self.items) and self.items[row].profile_override is not None:
+            self._copied_override_profile = self.items[row].profile_override.clone()
+
+    def _paste_override_to_rows(self, rows: List[int]) -> None:
+        if self._copied_override_profile is None or self._batch_worker is not None:
+            return
+        self._set_rows_profile_override(rows, self._copied_override_profile.clone())
+
+    def _set_rows_checked(self, rows: List[int], checked: bool) -> None:
+        for r in rows:
+            if 0 <= r < len(self.items):
+                self.items[r].checked = checked
+                cell = self.tbl_queue.item(r, 0)
+                if cell is not None:
+                    cell.setData(ROLE_CHECKED, checked)
+        self.tbl_queue.viewport().update()
+        self._update_header_checkbox()
         self._refresh_all_summaries()
+
+    def _check_only_rows(self, rows: List[int]) -> None:
+        target_set = set(rows)
+        for i, it in enumerate(self.items):
+            it.checked = i in target_set
+            cell = self.tbl_queue.item(i, 0)
+            if cell is not None:
+                cell.setData(ROLE_CHECKED, it.checked)
+        self.tbl_queue.viewport().update()
+        self._update_header_checkbox()
+        self._refresh_all_summaries()
+
+    def _move_rows_in_queue(self, rows: List[int], direction: str) -> None:
+        if self._batch_worker is not None or not rows or len(self.items) <= 1:
+            return
+        sel_set = {r for r in rows if 0 <= r < len(self.items)}
+        if not sel_set:
+            return
+        selected_ids = [self.items[r].id for r in sorted(sel_set)]
+        cur_row = self.tbl_queue.currentRow()
+        cur_id = self.items[cur_row].id if 0 <= cur_row < len(self.items) else selected_ids[0]
+
+        n = len(self.items)
+        if direction == "top":
+            moved = [self.items[i] for i in range(n) if i in sel_set]
+            rest = [self.items[i] for i in range(n) if i not in sel_set]
+            self.items = moved + rest
+        elif direction == "bottom":
+            moved = [self.items[i] for i in range(n) if i in sel_set]
+            rest = [self.items[i] for i in range(n) if i not in sel_set]
+            self.items = rest + moved
+        elif direction == "up":
+            for i in range(1, n):
+                if i in sel_set and (i - 1) not in sel_set:
+                    self.items[i - 1], self.items[i] = self.items[i], self.items[i - 1]
+                    sel_set.remove(i)
+                    sel_set.add(i - 1)
+        elif direction == "down":
+            for i in range(n - 2, -1, -1):
+                if i in sel_set and (i + 1) not in sel_set:
+                    self.items[i + 1], self.items[i] = self.items[i], self.items[i + 1]
+                    sel_set.remove(i)
+                    sel_set.add(i + 1)
+
+        self._sync_all_table_rows()
+        self._select_queue_rows_by_ids(selected_ids, current_id=cur_id)
+        self._refresh_all_summaries()
+
+    def _reinspect_rows(self, rows: List[int]) -> None:
+        if self._batch_worker is not None or not self.engine.is_available():
+            return
+        started_any = False
+        for r in rows:
+            if 0 <= r < len(self.items):
+                it = self.items[r]
+                it.status = QueueStatus.INSPECTING
+                it.info = None
+                it.result = ConversionResult()
+                self._update_row_widgets(r)
+                self._start_inspection(it)
+                started_any = True
+        if started_any:
+            if not self._anim_timer.isActive():
+                self._anim_timer.start()
+            prev_row = self._active_preview_row()
+            if prev_row in rows and 0 <= prev_row < len(self.items):
+                self.preview_panel.set_queue_item(
+                    self.items[prev_row], self.options_for_item(self.items[prev_row])
+                )
+            self._refresh_all_summaries()
+
+    def _open_row_in_output_preview(self, row: int) -> None:
+        if not (0 <= row < len(self.items)):
+            return
+        if self.tbl_queue.currentRow() != row:
+            self.tbl_queue.selectRow(row)
+        else:
+            self.preview_panel.set_queue_item(
+                self.items[row], self.options_for_item(self.items[row])
+            )
+        self.preview_panel.open_output_preview()
+
+    def _copy_paths_for_rows(self, rows: List[int]) -> None:
+        paths = [
+            _normalize_win_path(self.items[r].source_path)
+            for r in rows
+            if 0 <= r < len(self.items)
+        ]
+        if paths:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText("\n".join(paths))
+
+    def _convert_selected_rows_now(self, rows: List[int]) -> None:
+        if self._batch_worker is not None:
+            return
+        target_items = [
+            self.items[r]
+            for r in rows
+            if 0 <= r < len(self.items)
+            and self.items[r].info is not None
+            and not self.items[r].info.inspect_error
+            and self.items[r].page_count > 0
+        ]
+        if target_items:
+            self._start_conversion_for_items(target_items)
 
     def _start_inspection(self, item: QueueItem) -> None:
         worker = FileInspectorWorker(self.engine, item.id, item.source_path)
@@ -1339,8 +1914,8 @@ class MainWindow(QMainWindow):
         if row >= 0:
             self._update_row_widgets(row)
 
-        sel_row = self.tbl_queue.currentRow()
-        if sel_row >= 0 and sel_row < len(self.items) and self.items[sel_row].id == item_id:
+        prev_row = self._active_preview_row()
+        if prev_row >= 0 and prev_row < len(self.items) and self.items[prev_row].id == item_id:
             self.preview_panel.set_queue_item(item, self.options_for_item(item))
 
         self._stop_spinner_if_idle()
@@ -1353,25 +1928,40 @@ class MainWindow(QMainWindow):
         if not any_spinning and self._batch_worker is None:
             self._anim_timer.stop()
 
-    def remove_selected_items(self) -> None:
-        if self._batch_worker is not None:
+    def _remove_rows(self, rows_to_remove: List[int]) -> None:
+        if self._batch_worker is not None or not rows_to_remove:
             return
-        sel_row = self.tbl_queue.currentRow()
-        if sel_row < 0 or sel_row >= len(self.items):
+        unique_desc = sorted({r for r in rows_to_remove if 0 <= r < len(self.items)}, reverse=True)
+        if not unique_desc:
             return
-        removed = self.items.pop(sel_row)
-        self._item_by_id.pop(removed.id, None)
-        self.tbl_queue.removeRow(sel_row)
-        self.tbl_results.removeRow(sel_row)
+        anchor = unique_desc[-1]
+
+        self.tbl_queue.blockSignals(True)
+        self.tbl_results.blockSignals(True)
+        try:
+            for r in unique_desc:
+                removed = self.items.pop(r)
+                self._item_by_id.pop(removed.id, None)
+                self.tbl_queue.removeRow(r)
+                self.tbl_results.removeRow(r)
+        finally:
+            self.tbl_queue.blockSignals(False)
+            self.tbl_results.blockSignals(False)
 
         if self.items:
-            next_row = min(sel_row, len(self.items) - 1)
+            next_row = min(anchor, len(self.items) - 1)
             self.tbl_queue.selectRow(next_row)
         else:
             self.preview_panel.set_queue_item(None, self.current_conversion_options())
 
+        self._stop_spinner_if_idle()
         self._update_header_checkbox()
         self._refresh_all_summaries()
+
+    def remove_selected_items(self) -> None:
+        if self._batch_worker is not None:
+            return
+        self._remove_rows(self._selected_queue_rows())
 
     def clear_all_items(self) -> None:
         if self._batch_worker is not None:
@@ -1580,29 +2170,32 @@ class MainWindow(QMainWindow):
             self.queue_header.set_check_state(False, True)
 
     def _on_queue_selection_changed(self) -> None:
-        row = self.tbl_queue.currentRow()
+        sel_rows = self._selected_queue_rows()
+        prev_row = self._active_preview_row()
         is_idle = self._batch_worker is None
-        self.btn_remove.setEnabled(is_idle and 0 <= row < len(self.items))
-        if 0 <= row < len(self.items):
-            if self.tbl_results.currentRow() != row:
+        self.btn_remove.setEnabled(is_idle and len(sel_rows) > 0)
+        if 0 <= prev_row < len(self.items):
+            if self.tbl_results.currentRow() != prev_row:
                 self.tbl_results.blockSignals(True)
-                self.tbl_results.selectRow(row)
+                self.tbl_results.selectRow(prev_row)
                 self.tbl_results.blockSignals(False)
-            self.preview_panel.set_queue_item(self.items[row], self.options_for_item(self.items[row]))
+            self.preview_panel.set_queue_item(
+                self.items[prev_row], self.options_for_item(self.items[prev_row])
+            )
         else:
             self.preview_panel.set_queue_item(None, self.current_conversion_options())
         self._refresh_live_impact_panel()
 
     def _on_results_selection_changed(self) -> None:
         row = self.tbl_results.currentRow()
-        if 0 <= row < len(self.items) and self.tbl_queue.currentRow() != row:
+        if 0 <= row < len(self.items) and self._active_preview_row() != row:
             self.tbl_queue.selectRow(row)
 
     def _on_options_changed(self, *_args) -> None:
         self._sync_all_table_rows()
-        row = self.tbl_queue.currentRow()
-        if 0 <= row < len(self.items):
-            self.preview_panel.refresh_metadata_only(self.options_for_item(self.items[row]))
+        prev_row = self._active_preview_row()
+        if 0 <= prev_row < len(self.items):
+            self.preview_panel.refresh_metadata_only(self.options_for_item(self.items[prev_row]))
         else:
             self.preview_panel.refresh_metadata_only(self.current_conversion_options())
         self._refresh_all_summaries()
@@ -1623,14 +2216,47 @@ class MainWindow(QMainWindow):
         prof = opts.profile
         fmt_upper = prof.output_format.value.upper()
 
-        sel_row = self.tbl_queue.currentRow()
-        sel_item = self.items[sel_row] if 0 <= sel_row < len(self.items) else None
+        sel_rows = self._selected_queue_rows()
+        valid_sel_items = [
+            self.items[r]
+            for r in sel_rows
+            if self.items[r].info is not None
+            and not self.items[r].info.inspect_error
+            and self.items[r].page_count > 0
+        ]
+        prev_row = self._active_preview_row()
+        sel_item = self.items[prev_row] if 0 <= prev_row < len(self.items) else None
         checked_inspected = [
             it for it in self.items
             if it.checked and it.info and not it.info.inspect_error and it.page_count > 0
         ]
 
-        if sel_item is not None and sel_item.info is not None and not sel_item.info.inspect_error and sel_item.page_count > 0:
+        if len(valid_sel_items) > 1:
+            src_tot = max(1, sum(it.info.file_size_bytes for it in valid_sel_items if it.info))
+            out_pairs = [it.effective_output_bytes(self.options_for_item(it)) for it in valid_sel_items]
+            out_tot = sum(b for b, _ in out_pairs)
+            all_exact = all(ex for _, ex in out_pairs)
+            approx_prefix = "" if all_exact else "~"
+            delta_pct = int(round(((out_tot - src_tot) / float(src_tot)) * 100))
+            self.lbl_impact_primary.setText(
+                f"Selected ({len(valid_sel_items)} files): {format_bytes(src_tot)} DjVu  →  {approx_prefix}{format_bytes(out_tot)} {fmt_upper}"
+            )
+            all_lossless = all(
+                self.options_for_item(it).quality == QualityPreset.MATCH_SOURCE
+                and bool(it.info and it.info.can_match_source)
+                for it in valid_sel_items
+            )
+            self._set_impact_delta_badge(delta_pct, all_lossless)
+            ov_cnt = sum(1 for it in valid_sel_items if it.has_override)
+            if ov_cnt > 0:
+                self.lbl_impact_secondary.setText(
+                    f"{ov_cnt} of {len(valid_sel_items)} selected file(s) have per-file overrides • Right-click to edit"
+                )
+            else:
+                self.lbl_impact_secondary.setText(
+                    f"{prof.quality.label}  •  {prof.color_mode.label}  •  Right-click to bulk override"
+                )
+        elif sel_item is not None and sel_item.info is not None and not sel_item.info.inspect_error and sel_item.page_count > 0:
             item_opts = self.options_for_item(sel_item)
             item_fmt = item_opts.profile.output_format.value.upper()
             src_b = max(1, sel_item.info.file_size_bytes)
@@ -1802,7 +2428,7 @@ class MainWindow(QMainWindow):
         self.btn_add_files.setEnabled(not is_running)
         self.btn_add_folder.setEnabled(not is_running)
         self.btn_clear.setEnabled((not is_running) and len(self.items) > 0)
-        self.btn_remove.setEnabled((not is_running) and 0 <= self.tbl_queue.currentRow() < len(self.items))
+        self.btn_remove.setEnabled((not is_running) and len(self._selected_queue_rows()) > 0)
 
         if not is_running:
             ready_count = len(valid_checked)
@@ -1881,6 +2507,22 @@ class MainWindow(QMainWindow):
                 self._batch_worker.pause()
             return
 
+        checked_ready = [
+            it
+            for it in self.items
+            if it.checked and it.info is not None and not it.info.inspect_error and it.page_count > 0
+        ]
+        if not checked_ready:
+            return
+
+        # Prefer uncompleted items first; if all checked items are already completed, re-run all checked
+        pending_items = [it for it in checked_ready if it.status != QueueStatus.COMPLETED]
+        target_items = pending_items if pending_items else checked_ready
+        self._start_conversion_for_items(target_items)
+
+    def _start_conversion_for_items(self, target_items: List[QueueItem]) -> None:
+        if self._batch_worker is not None or not target_items:
+            return
         if not self.engine.is_available():
             QMessageBox.warning(
                 self,
@@ -1898,16 +2540,6 @@ class MainWindow(QMainWindow):
                 "Please choose an Output Folder before starting conversion.",
             )
             return
-
-        checked_ready = [
-            it for it in self.items if it.checked and it.info is not None and it.page_count > 0
-        ]
-        if not checked_ready:
-            return
-
-        # Prefer uncompleted items first; if all checked items are already completed, re-run all checked
-        pending_items = [it for it in checked_ready if it.status != QueueStatus.COMPLETED]
-        target_items = pending_items if pending_items else checked_ready
 
         for it in target_items:
             it.status = QueueStatus.QUEUED
@@ -2024,7 +2656,7 @@ class MainWindow(QMainWindow):
             row = self._row_index_for_id(item_id)
             if row >= 0:
                 self._update_row_widgets(row)
-                if self.tbl_queue.currentRow() == row:
+                if self._active_preview_row() == row:
                     self.preview_panel.refresh_metadata_only(self.options_for_item(item))
 
         self.lbl_overall_progress.setText(

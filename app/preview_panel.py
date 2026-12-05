@@ -826,6 +826,13 @@ class PreviewPanel(QFrame):
                 self._current_item, self._current_page, self._current_options
             )
 
+    def open_output_preview(self) -> None:
+        """Open (or raise) the live Output Preview window for the currently loaded queue item."""
+        if not self.btn_output_preview.isChecked():
+            self.btn_output_preview.setChecked(True)
+        else:
+            self._on_output_preview_toggled(True)
+
     def _on_output_preview_toggled(self, checked: bool) -> None:
         if checked:
             win = self._ensure_preview_window()

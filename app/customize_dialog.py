@@ -102,6 +102,7 @@ class OutputCustomizationDialog(QDialog):
         per_file_name: Optional[str] = None,
         jbig2_available: bool = False,
         djvulibre_dir: Optional[Path] = None,
+        initial_tab: int = 0,
     ) -> None:
         super().__init__(parent)
         self.profile_manager = profile_manager
@@ -121,6 +122,8 @@ class OutputCustomizationDialog(QDialog):
         self._build_ui()
         self._populate_profile_combo(select_id=self._working_profile.id)
         self._load_profile_into_widgets(self._working_profile)
+        if 0 <= initial_tab < self.tabs.count():
+            self.tabs.setCurrentIndex(initial_tab)
 
     @property
     def result_profile(self) -> OutputProfile:
@@ -214,11 +217,11 @@ class OutputCustomizationDialog(QDialog):
             "QTabBar::tab:selected { background: #FFFFFF; color: #1967D2; border: 1px solid #DCE3EE; border-bottom: none; }"
             "QTabBar::tab:hover:!selected { background: #EEF2F7; color: #0F172A; }"
         )
-        self.tabs.addTab(self._build_tab_color(), "Color & Cleanup")
-        self.tabs.addTab(self._build_tab_compression(), "Compression & Codecs")
-        self.tabs.addTab(self._build_tab_layout(), "Page Layout & Split")
-        self.tabs.addTab(self._build_tab_pdf_security(), "PDF, Metadata & Security")
-        self.tabs.addTab(self._build_tab_format_naming(), "Format & Naming")
+        self.tabs.addTab(self._build_tab_color(), "Color && Cleanup")
+        self.tabs.addTab(self._build_tab_compression(), "Compression && Codecs")
+        self.tabs.addTab(self._build_tab_layout(), "Page Layout && Split")
+        self.tabs.addTab(self._build_tab_pdf_security(), "PDF, Metadata && Security")
+        self.tabs.addTab(self._build_tab_format_naming(), "Format && Naming")
         root.addWidget(self.tabs, 1)
 
         # --- Footer: Active Summary + Apply / Cancel ---
