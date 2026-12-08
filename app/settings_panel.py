@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
 
 from .djvu_engine import DjVuEngine, find_djvulibre_dir, get_djvulibre_version
 from .models import AppSettings, ConflictPolicy
+from .tooltip_texts import CONFLICT_POLICY_TOOLTIPS
+from .tooltips import format_tooltip, set_combo_item_tooltips, set_paired_tooltip
 
 
 class SettingsPanel(QWidget):
@@ -86,15 +88,39 @@ class SettingsPanel(QWidget):
 
         self.txt_djvu_dir = QLineEdit()
         self.txt_djvu_dir.setPlaceholderText("Auto-detect from standard installation paths...")
+        set_paired_tooltip(
+            format_tooltip(
+                "DjVuLibre Installation Folder",
+                "Directory containing DjVuLibre's command-line executables (ddjvu.exe, djvused.exe, and djvudump.exe).",
+                details=[
+                    "Leave blank: Automatically searches standard Program Files paths, system PATH, and bundled tools/ folders.",
+                    "Custom install: Enter or browse to a portable or custom DjVuLibre directory.",
+                ],
+            ),
+            lbl_dir,
+            self.txt_djvu_dir,
+        )
         dir_row.addWidget(self.txt_djvu_dir, 1)
 
         btn_browse_djvu = QPushButton("Browse...")
         btn_browse_djvu.setObjectName("SecondaryButton")
+        btn_browse_djvu.setToolTip(
+            format_tooltip(
+                "Browse for DjVuLibre Folder",
+                "Open a folder browser to select the directory containing ddjvu.exe and djvused.exe.",
+            )
+        )
         btn_browse_djvu.clicked.connect(self._browse_djvu_dir)
         dir_row.addWidget(btn_browse_djvu)
 
         btn_autodetect = QPushButton("Auto-Detect")
         btn_autodetect.setObjectName("SecondaryButton")
+        btn_autodetect.setToolTip(
+            format_tooltip(
+                "Auto-Detect DjVuLibre Installation",
+                "Scans standard Windows installation folders, Program Files, and system PATH to locate DjVuLibre automatically.",
+            )
+        )
         btn_autodetect.clicked.connect(self._autodetect_djvu)
         dir_row.addWidget(btn_autodetect)
         eng_lay.addLayout(dir_row)
@@ -106,6 +132,14 @@ class SettingsPanel(QWidget):
         status_row.addWidget(lbl_st)
 
         self.lbl_engine_badge = QLabel("Checking...")
+        set_paired_tooltip(
+            format_tooltip(
+                "DjVuLibre Engine Verification Status",
+                "Confirms whether DjVuLibre utilities are found and responsive, showing the detected version and resolved directory path.",
+            ),
+            lbl_st,
+            self.lbl_engine_badge,
+        )
         status_row.addWidget(self.lbl_engine_badge)
         status_row.addStretch(1)
         eng_lay.addLayout(status_row)
@@ -124,6 +158,16 @@ class SettingsPanel(QWidget):
         out_lay.addWidget(lbl_out_title)
 
         self.chk_alongside = QCheckBox("Save converted PDFs in the same folder as each source DjVu file")
+        self.chk_alongside.setToolTip(
+            format_tooltip(
+                "Save Converted Output Alongside Source Files",
+                "Writes each converted PDF, TIFF, CBZ, or TXT directly into the same directory where its source .djvu file lives instead of into one central Output Folder.",
+                details=[
+                    "When checked: Disables the Default Output Folder field below and the Output Folder bar on the Batch Convert tab.",
+                    "Great for: Converting files scattered across many project or library folders in place.",
+                ],
+            )
+        )
         self.chk_alongside.toggled.connect(self._on_alongside_toggled)
         out_lay.addWidget(self.chk_alongside)
 
@@ -134,10 +178,25 @@ class SettingsPanel(QWidget):
         def_dir_row.addWidget(lbl_def_out)
 
         self.txt_default_out = QLineEdit()
+        set_paired_tooltip(
+            format_tooltip(
+                "Default Output Destination Folder",
+                "Fallback destination directory pre-filled on the Batch Convert tab whenever 'Save in the same folder as source' is unchecked.",
+                note="Disabled while 'Save converted PDFs in the same folder as each source DjVu file' is checked.",
+            ),
+            lbl_def_out,
+            self.txt_default_out,
+        )
         def_dir_row.addWidget(self.txt_default_out, 1)
 
         self.btn_browse_out = QPushButton("Browse...")
         self.btn_browse_out.setObjectName("SecondaryButton")
+        self.btn_browse_out.setToolTip(
+            format_tooltip(
+                "Browse for Default Output Folder",
+                "Select the default destination folder for converted output files.",
+            )
+        )
         self.btn_browse_out.clicked.connect(self._browse_default_out)
         def_dir_row.addWidget(self.btn_browse_out)
         out_lay.addLayout(def_dir_row)
@@ -152,6 +211,16 @@ class SettingsPanel(QWidget):
         self.cmb_conflict.addItem("Auto-rename new file — e.g. book (1).pdf (recommended)", ConflictPolicy.RENAME.value)
         self.cmb_conflict.addItem("Overwrite existing PDF file", ConflictPolicy.OVERWRITE.value)
         self.cmb_conflict.addItem("Skip file if target PDF already exists", ConflictPolicy.SKIP.value)
+        set_combo_item_tooltips(self.cmb_conflict, CONFLICT_POLICY_TOOLTIPS)
+        set_paired_tooltip(
+            format_tooltip(
+                "Existing File Conflict Policy",
+                "Decides what happens when a converted output file with the exact same filename already exists in the destination folder.",
+                note="Open the dropdown and hover over Auto-rename, Overwrite, or Skip to compare behaviors.",
+            ),
+            lbl_conf,
+            self.cmb_conflict,
+        )
         self.cmb_conflict.setMinimumWidth(360)
         conflict_row.addWidget(self.cmb_conflict)
         conflict_row.addStretch(1)
@@ -186,6 +255,19 @@ class SettingsPanel(QWidget):
 
         lbl_th_hint = QLabel("Higher values speed up multi-page DjVu rendering on multi-core CPUs.")
         lbl_th_hint.setObjectName("SubtleText")
+        set_paired_tooltip(
+            format_tooltip(
+                "Parallel Page Worker Threads (1–8)",
+                "Number of concurrent page-decoding and compression workers spawned while converting each multi-page DjVu document.",
+                details=[
+                    "Recommended: 4 threads on most desktops, or up to 6–8 on high-core-count CPUs with ample RAM.",
+                    "Lower values (1–2): Keeps CPU and RAM usage minimal when running conversions quietly in the background.",
+                ],
+            ),
+            lbl_threads,
+            self.spin_threads,
+            lbl_th_hint,
+        )
         grid.addWidget(lbl_th_hint, 0, 2)
 
         lbl_cache = QLabel("Thumbnail Cache Size:")
@@ -200,6 +282,19 @@ class SettingsPanel(QWidget):
 
         lbl_ca_hint = QLabel("Maximum rendered page previews kept in memory while browsing.")
         lbl_ca_hint.setObjectName("SubtleText")
+        set_paired_tooltip(
+            format_tooltip(
+                "In-Memory Page Preview LRU Cache (32–512 Pages)",
+                "Maximum number of rendered thumbnail and single-page preview images retained in RAM for instant back-and-forth scrolling.",
+                details=[
+                    "Higher values (256–512): Smoother scrolling across huge books with less re-rendering.",
+                    "Lower values (32–96): Reduces memory footprint on constrained systems.",
+                ],
+            ),
+            lbl_cache,
+            self.spin_cache,
+            lbl_ca_hint,
+        )
         grid.addWidget(lbl_ca_hint, 1, 2)
         grid.setColumnStretch(2, 1)
 
@@ -220,6 +315,12 @@ class SettingsPanel(QWidget):
         btn_apply = QPushButton("Save && Apply Settings")
         btn_apply.setObjectName("PrimaryButton")
         btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_apply.setToolTip(
+            format_tooltip(
+                "Save & Apply Application Settings",
+                "Persists all settings on this page to settings.json, updates the DjVuLibre engine path and preview cache limit immediately, and re-inspects any previously failed queue items if DjVuLibre just became available.",
+            )
+        )
         btn_apply.clicked.connect(self.apply_settings)
         act_row.addWidget(btn_apply)
         root_lay.addLayout(act_row)

@@ -46,6 +46,7 @@ from .models import (
     BookmarkNode,
     ConversionOptions,
     DjVuFileInfo,
+    PageLayerInfo,
     PageSizeMode,
     PageTextData,
     QueueItem,
@@ -53,6 +54,7 @@ from .models import (
     format_bytes,
 )
 from .output_preview_window import OutputPreviewWindow
+from .tooltips import format_tooltip, set_combo_item_tooltips_by_text
 from .workers import PageTextWorker, ThumbnailRenderWorker
 
 
@@ -82,6 +84,7 @@ class VirtualThumbnailGrid(QAbstractScrollArea):
         self._label_h: int = 20
 
         self._pixmaps: Dict[int, QPixmap] = {}
+        self._pages_info: List[PageLayerInfo] = []
         self.request_visible_renders = Signal()
         self.verticalScrollBar().valueChanged.connect(self._on_scroll)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -98,14 +101,40 @@ class VirtualThumbnailGrid(QAbstractScrollArea):
         page_count: int,
         initial_page: int = 1,
         empty_message: str | None = None,
+        pages_info: Optional[List[PageLayerInfo]] = None,
     ) -> None:
         self._page_count = max(0, page_count)
         self._selected_page = max(1, min(max(1, page_count), initial_page))
         self._empty_message = empty_message if empty_message is not None else self.DEFAULT_EMPTY_MESSAGE
+        self._pages_info = list(pages_info) if pages_info else []
         self._pixmaps.clear()
         self._update_scrollbars()
         self.verticalScrollBar().setValue(0)
         self.viewport().update()
+
+    def tooltip_at(self, local_pos: QPoint) -> Optional[Tuple[str, int]]:
+        """Return per-page detailed hover tooltip for the thumbnail under `local_pos`."""
+        vp_pos = self.viewport().mapFrom(self, local_pos)
+        pno = self._page_at_pos(vp_pos)
+        if pno <= 0:
+            return None
+        details: List[str] = []
+        if 1 <= pno <= len(self._pages_info):
+            pg = self._pages_info[pno - 1]
+            dpi_txt = f"{pg.dpi} DPI" if pg.has_dpi_metadata else f"~{pg.effective_dpi} DPI (assumed)"
+            details.extend([
+                f"Encoding: {pg.color_detail}",
+                f"Dimensions: {pg.page_size_detailed}",
+                f"Resolution: {dpi_txt}",
+                f"Searchable OCR text: {'Embedded' if pg.has_text else 'None'}",
+                f"Compressed DjVu chunk: {format_bytes(pg.raw_bytes)}",
+            ])
+        tip = format_tooltip(
+            f"Page {pno:,} of {self._page_count:,}",
+            "Click to select this page (syncs with Text tab and Output Preview). Double-click to zoom into Single Page view.",
+            details=details,
+        )
+        return (tip, pno)
 
     def set_selected_page(self, page_number: int, ensure_visible: bool = True) -> None:
         if self._page_count <= 0:
@@ -392,19 +421,19 @@ class PreviewPanel(QFrame):
             h.addWidget(v_lbl, 1)
             return cell, v_lbl
 
-        c_size, self.lbl_spec_size = _make_spec_cell("Size")
-        c_psize, self.lbl_spec_pagesize = _make_spec_cell("Page Size")
-        c_color, self.lbl_spec_color = _make_spec_cell("Color")
-        c_dpi, self.lbl_spec_dpi = _make_spec_cell("DPI")
-        c_ocr, self.lbl_spec_ocr = _make_spec_cell("Text")
-        c_struct, self.lbl_spec_struct = _make_spec_cell("Info")
+        self.c_spec_size, self.lbl_spec_size = _make_spec_cell("Size")
+        self.c_spec_pagesize, self.lbl_spec_pagesize = _make_spec_cell("Page Size")
+        self.c_spec_color, self.lbl_spec_color = _make_spec_cell("Color")
+        self.c_spec_dpi, self.lbl_spec_dpi = _make_spec_cell("DPI")
+        self.c_spec_ocr, self.lbl_spec_ocr = _make_spec_cell("Text")
+        self.c_spec_struct, self.lbl_spec_struct = _make_spec_cell("Info")
 
-        sc_grid.addWidget(c_size, 0, 0)
-        sc_grid.addWidget(c_psize, 0, 1)
-        sc_grid.addWidget(c_color, 1, 0)
-        sc_grid.addWidget(c_dpi, 1, 1)
-        sc_grid.addWidget(c_ocr, 2, 0)
-        sc_grid.addWidget(c_struct, 2, 1)
+        sc_grid.addWidget(self.c_spec_size, 0, 0)
+        sc_grid.addWidget(self.c_spec_pagesize, 0, 1)
+        sc_grid.addWidget(self.c_spec_color, 1, 0)
+        sc_grid.addWidget(self.c_spec_dpi, 1, 1)
+        sc_grid.addWidget(self.c_spec_ocr, 2, 0)
+        sc_grid.addWidget(self.c_spec_struct, 2, 1)
         sc_grid.setColumnStretch(0, 1)
         sc_grid.setColumnStretch(1, 1)
 
@@ -419,8 +448,29 @@ class PreviewPanel(QFrame):
         tab_row.setSpacing(6)
 
         self.btn_tab_pages = QPushButton("Pages (0)")
+        self.btn_tab_pages.setToolTip(
+            format_tooltip(
+                "Pages Preview Tab",
+                "Browse a virtualized 4-column thumbnail grid or switch to zoomed Single-Page view of the selected DjVu document.",
+                note="Double-click any thumbnail to zoom in; press Escape or click 'Back to Thumbnails' to return.",
+            )
+        )
         self.btn_tab_bookmarks = QPushButton("Bookmarks (0)")
+        self.btn_tab_bookmarks.setToolTip(
+            format_tooltip(
+                "Embedded Bookmarks (Outline) Tab",
+                "Inspect and filter the hierarchical Table of Contents embedded inside the selected DjVu file.",
+                note="Click a bookmark to jump to its page; double-click to switch directly to the Pages preview at that page.",
+            )
+        )
         self.btn_tab_text = QPushButton("Text")
+        self.btn_tab_text.setToolTip(
+            format_tooltip(
+                "Searchable OCR Text Tab",
+                "Inspect and search the embedded DjVu hidden OCR text layer (TXTz/TXTa) for the currently selected page.",
+                note="Helps verify whether searchable text is present and accurate before converting to PDF or TXT.",
+            )
+        )
         self._subtab_buttons = [self.btn_tab_pages, self.btn_tab_bookmarks, self.btn_tab_text]
 
         self._tab_group = QButtonGroup(self)
@@ -435,8 +485,11 @@ class PreviewPanel(QFrame):
         self.btn_output_preview.setCheckable(True)
         self.btn_output_preview.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_output_preview.setToolTip(
-            "Open a separate resizable window previewing the actual converted output "
-            "(color mode, 1-bit B&W, compression, margins, and exact page size)"
+            format_tooltip(
+                "Toggle Live Output Preview Window",
+                "Opens a separate resizable WYSIWYG window that runs the real conversion pipeline on the current page—showing exact compressed byte size, active codecs/DPI, zoom/pan, and optional Side-by-Side comparison against the original DjVu.",
+                note="Updates live whenever you change quality presets, color/B&W settings, profiles, or pages.",
+            )
         )
         self.btn_output_preview.setStyleSheet(
             "QPushButton { background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; border-radius: 5px; "
@@ -485,7 +538,13 @@ class PreviewPanel(QFrame):
         btn_back_thumbs = QPushButton("← Back to Thumbnails")
         btn_back_thumbs.setObjectName("IconNavButton")
         btn_back_thumbs.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_back_thumbs.setToolTip("Return to the 4-up page thumbnail grid")
+        btn_back_thumbs.setToolTip(
+            format_tooltip(
+                "Return to 4-Up Thumbnail Grid",
+                "Switches the Pages preview back from Single-Page zoom to the multi-column thumbnail browser.",
+                note="Shortcut: Press Escape while in Single-Page view.",
+            )
+        )
         btn_back_thumbs.clicked.connect(lambda: self.cmb_zoom.setCurrentIndex(0))
         single_top_bar.addWidget(btn_back_thumbs)
         single_top_bar.addStretch(1)
@@ -497,6 +556,12 @@ class PreviewPanel(QFrame):
         self.lbl_single_image = QLabel("Rendering page...")
         self.lbl_single_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_single_image.setStyleSheet("background: #F8FAFC; padding: 10px; color: #475569;")
+        self.lbl_single_image.setToolTip(
+            format_tooltip(
+                "Original DjVu Single-Page Preview",
+                "Displays the rendered source DjVu page at the selected zoom level. Use Output Preview to inspect the converted output with active codecs and cleanup applied.",
+            )
+        )
         self.single_scroll.setWidget(self.lbl_single_image)
         single_lay.addWidget(self.single_scroll, 1)
         self.pages_mode_stack.addWidget(single_container)
@@ -514,16 +579,34 @@ class PreviewPanel(QFrame):
         bm_tools.setSpacing(6)
         self.txt_bm_filter = QLineEdit()
         self.txt_bm_filter.setPlaceholderText("Filter bookmarks...")
+        self.txt_bm_filter.setToolTip(
+            format_tooltip(
+                "Filter Embedded Bookmarks",
+                "Type any chapter title or page number to live-filter the DjVu bookmark tree (matching branches expand automatically).",
+            )
+        )
         self.txt_bm_filter.textChanged.connect(self._filter_bookmarks)
         bm_tools.addWidget(self.txt_bm_filter, 1)
 
         btn_expand = QPushButton("Expand")
         btn_expand.setObjectName("IconNavButton")
+        btn_expand.setToolTip(
+            format_tooltip(
+                "Expand All Bookmarks",
+                "Expands every chapter and sub-section node in the embedded DjVu bookmark tree.",
+            )
+        )
         btn_expand.clicked.connect(lambda: self.tree_bookmarks.expandAll())
         bm_tools.addWidget(btn_expand)
 
         btn_collapse = QPushButton("Collapse")
         btn_collapse.setObjectName("IconNavButton")
+        btn_collapse.setToolTip(
+            format_tooltip(
+                "Collapse All Bookmarks",
+                "Collapses all nested bookmark sub-sections back to top-level chapters.",
+            )
+        )
         btn_collapse.clicked.connect(lambda: self.tree_bookmarks.collapseAll())
         bm_tools.addWidget(btn_collapse)
         bm_layout.addLayout(bm_tools)
@@ -531,6 +614,22 @@ class PreviewPanel(QFrame):
         self.bm_stack = QStackedWidget()
         self.tree_bookmarks = QTreeWidget()
         self.tree_bookmarks.setHeaderLabels(["Bookmark", "Page"])
+        bm_hdr_item = self.tree_bookmarks.headerItem()
+        if bm_hdr_item is not None:
+            bm_hdr_item.setToolTip(
+                0,
+                format_tooltip(
+                    "Bookmark Title",
+                    "Embedded DjVu outline entry title. Click to select its target page; double-click to jump straight to the Pages preview.",
+                ),
+            )
+            bm_hdr_item.setToolTip(
+                1,
+                format_tooltip(
+                    "Target Physical Page",
+                    "1-based physical page number inside the source DjVu document that this bookmark jumps to.",
+                ),
+            )
         bm_hdr = self.tree_bookmarks.header()
         bm_hdr.setStretchLastSection(False)
         bm_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
@@ -565,12 +664,24 @@ class PreviewPanel(QFrame):
             "font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 9px; "
             "background: #F1F5F9; color: #475569;"
         )
+        self.lbl_text_badge.setToolTip(
+            format_tooltip(
+                "Embedded OCR Text Coverage",
+                "Reports how many pages in the selected DjVu file contain embedded hidden text chunks (TXTz/TXTa) that can be carried into the output PDF or extracted as .txt.",
+            )
+        )
         txt_top.addWidget(self.lbl_text_badge)
         txt_top.addStretch(1)
 
         self.txt_search_page = QLineEdit()
         self.txt_search_page.setPlaceholderText("Find on page...")
         self.txt_search_page.setMaximumWidth(165)
+        self.txt_search_page.setToolTip(
+            format_tooltip(
+                "Find Text on Current Page",
+                "Highlights all occurrences of your search query inside the extracted OCR text of the currently selected page.",
+            )
+        )
         self.txt_search_page.textChanged.connect(self._highlight_page_text)
         txt_top.addWidget(self.txt_search_page)
         txt_layout.addLayout(txt_top)
@@ -578,6 +689,12 @@ class PreviewPanel(QFrame):
         self.edit_page_text = QTextEdit()
         self.edit_page_text.setReadOnly(True)
         self.edit_page_text.setPlaceholderText("No searchable text on this page.")
+        self.edit_page_text.setToolTip(
+            format_tooltip(
+                "Extracted Page Text (Read-Only)",
+                "Shows the raw searchable OCR text embedded in the currently selected DjVu page. Select and copy text here to verify OCR quality.",
+            )
+        )
         txt_layout.addWidget(self.edit_page_text, 1)
         self.stack.addWidget(txt_page)
 
@@ -598,20 +715,36 @@ class PreviewPanel(QFrame):
         self.btn_prev_page = QPushButton("‹")
         self.btn_prev_page.setObjectName("IconNavButton")
         self.btn_prev_page.setFixedWidth(30)
-        self.btn_prev_page.setToolTip("Previous page")
+        self.btn_prev_page.setToolTip(
+            format_tooltip(
+                "Previous Page",
+                "Step backward by one page in the preview grid, single-page view, text viewer, and open Output Preview window.",
+            )
+        )
         self.btn_prev_page.clicked.connect(lambda: self.step_page(-1))
         nav_row.addWidget(self.btn_prev_page)
 
         nav_row.addStretch(1)
         self.lbl_page_indicator = QLabel("Page 0 of 0")
         self.lbl_page_indicator.setStyleSheet("font-size: 12px; color: #334155; font-weight: 500;")
+        self.lbl_page_indicator.setToolTip(
+            format_tooltip(
+                "Current Preview Page Indicator",
+                "Shows the active 1-based page number and total page count of the selected DjVu document.",
+            )
+        )
         nav_row.addWidget(self.lbl_page_indicator)
         nav_row.addStretch(1)
 
         self.btn_next_page = QPushButton("›")
         self.btn_next_page.setObjectName("IconNavButton")
         self.btn_next_page.setFixedWidth(30)
-        self.btn_next_page.setToolTip("Next page")
+        self.btn_next_page.setToolTip(
+            format_tooltip(
+                "Next Page",
+                "Advance forward by one page in the preview grid, single-page view, text viewer, and open Output Preview window.",
+            )
+        )
         self.btn_next_page.clicked.connect(lambda: self.step_page(1))
         nav_row.addWidget(self.btn_next_page)
 
@@ -619,7 +752,38 @@ class PreviewPanel(QFrame):
         self.cmb_zoom = QComboBox()
         self.cmb_zoom.addItems(["Thumbnails", "Single Page", "100%", "150%", "200%"])
         self.cmb_zoom.setFixedWidth(112)
-        self.cmb_zoom.setToolTip("Switch between 4-up Thumbnail Grid and Single-Page Zoom")
+        self.cmb_zoom.setToolTip(
+            format_tooltip(
+                "Preview Display & Zoom Mode",
+                "Switch between the 4-up Page Thumbnail Grid and zoomed Single-Page inspection of the source DjVu.",
+                note="Open the dropdown to choose Thumbnails, Fit Single Page, 100%, 150%, or 200%.",
+            )
+        )
+        set_combo_item_tooltips_by_text(
+            self.cmb_zoom,
+            {
+                "Thumbnails": format_tooltip(
+                    "4-Up Thumbnail Grid",
+                    "Displays a fast virtualized grid of page thumbnails so you can browse long documents quickly.",
+                ),
+                "Single Page": format_tooltip(
+                    "Single Page (Fit to Panel)",
+                    "Fits the entire selected DjVu page neatly inside the preview pane.",
+                ),
+                "100%": format_tooltip(
+                    "100% Zoom",
+                    "Renders the selected source page at ~850×1150 px nominal reading scale with scrollbars.",
+                ),
+                "150%": format_tooltip(
+                    "150% Zoom",
+                    "Enlarges the selected source page to 1.5× for inspecting fine text, subscripts, and scan grain.",
+                ),
+                "200%": format_tooltip(
+                    "200% Zoom",
+                    "Renders high-magnification 2× detail of the selected source page.",
+                ),
+            },
+        )
         self.cmb_zoom.currentIndexChanged.connect(self._on_zoom_mode_changed)
         nav_row.addWidget(self.cmb_zoom)
 
@@ -714,7 +878,12 @@ class PreviewPanel(QFrame):
                 if info.inspect_error
                 else "This DjVu file contains no pages."
             )
-            self.grid_view.set_document(info.page_count, initial_page=1, empty_message=empty_msg)
+            self.grid_view.set_document(
+                info.page_count,
+                initial_page=1,
+                empty_message=empty_msg,
+                pages_info=info.pages,
+            )
             self.lbl_bm_empty.setText(
                 f"Unable to read bookmarks: {info.inspect_error}"
                 if info.inspect_error
@@ -751,64 +920,75 @@ class PreviewPanel(QFrame):
             approx_prefix = "" if is_exact else "~"
             self.lbl_spec_size.setText(f"{src_str} → {approx_prefix}{out_str} {fmt_ext}")
             kind_lbl = f"Actual {fmt_ext} output" if is_exact else f"Estimated {fmt_ext} output"
-            self.lbl_spec_size.setToolTip(
+            size_tip = (
                 f"Incoming DjVu size: {src_str} ({info.file_size_bytes:,} bytes)\n"
                 f"{kind_lbl}: {out_str} ({out_bytes:,} bytes)"
             )
+            self.lbl_spec_size.setToolTip(size_tip)
+            self.c_spec_size.setToolTip(size_tip)
 
             prof = options.profile
             if prof.page_size_mode != PageSizeMode.NATIVE:
                 out_ps = prof.page_size_mode.value.upper().replace("_", " ")
                 self.lbl_spec_pagesize.setText(f"{info.page_size_compact} → {out_ps}")
-                self.lbl_spec_pagesize.setToolTip(
+                ps_tip = (
                     f"Source page size: {info.page_size_detailed}\nOutput override: {prof.page_size_mode.label}"
                 )
             else:
                 self.lbl_spec_pagesize.setText(info.page_size_compact)
-                self.lbl_spec_pagesize.setToolTip(info.page_size_detailed)
+                ps_tip = info.page_size_detailed
+            self.lbl_spec_pagesize.setToolTip(ps_tip)
+            self.c_spec_pagesize.setToolTip(ps_tip)
 
             self.lbl_spec_color.setText(info.color_compact)
             self.lbl_spec_color.setToolTip(info.color_detailed)
+            self.c_spec_color.setToolTip(info.color_detailed)
 
             rep_page, _ = info._dominant_page_sample()
             px_part = f" ({rep_page.width}×{rep_page.height})" if rep_page else ""
             if prof.resolution_mode == ResolutionMode.TARGET_DPI:
                 self.lbl_spec_dpi.setText(f"{info.dpi_compact} → {prof.target_dpi} DPI")
-                self.lbl_spec_dpi.setToolTip(
+                dpi_tip = (
                     f"Source resolution: {info.dpi_detailed}{px_part}\nTarget output override: {prof.target_dpi} DPI"
                 )
             elif prof.resolution_mode == ResolutionMode.SCALE_PERCENT:
                 self.lbl_spec_dpi.setText(f"{info.dpi_compact} ({prof.resolution_scale_pct}%)")
-                self.lbl_spec_dpi.setToolTip(
+                dpi_tip = (
                     f"Source resolution: {info.dpi_detailed}{px_part}\nOutput scale override: {prof.resolution_scale_pct}%"
                 )
             else:
                 self.lbl_spec_dpi.setText(f"{info.dpi_compact}{px_part}")
-                self.lbl_spec_dpi.setToolTip(info.dpi_detailed)
+                dpi_tip = info.dpi_detailed
+            self.lbl_spec_dpi.setToolTip(dpi_tip)
+            self.c_spec_dpi.setToolTip(dpi_tip)
 
             if info.has_searchable_text:
                 self.lbl_spec_ocr.setText(f"OCR {info.text_page_count:,}/{info.page_count:,} pp")
-                self.lbl_spec_ocr.setToolTip(
+                ocr_tip = (
                     f"Embedded searchable text layer on {info.text_page_count:,} of {info.page_count:,} page(s)"
                 )
             else:
                 self.lbl_spec_ocr.setText("No OCR layer")
-                self.lbl_spec_ocr.setToolTip("No embedded TXTz/TXTa text chunks in source DjVu")
+                ocr_tip = "No embedded TXTz/TXTa text chunks in source DjVu"
+            self.lbl_spec_ocr.setToolTip(ocr_tip)
+            self.c_spec_ocr.setToolTip(ocr_tip)
 
             container_lbl = "Indirect" if info.is_indirect else "Bundled"
             if item.has_override and item.profile_override is not None:
                 self.lbl_spec_struct.setText(f"Override: {item.profile_override.name}")
                 self.lbl_spec_struct.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #1D4ED8;")
-                self.lbl_spec_struct.setToolTip(
+                struct_tip = (
                     f"Per-file profile override active: {item.profile_override.name}\n"
                     f"Source container: {container_lbl} DjVu ({info.bookmark_count:,} bookmarks)"
                 )
             else:
                 self.lbl_spec_struct.setText(f"{info.page_count:,} pp • {container_lbl}")
                 self.lbl_spec_struct.setStyleSheet("font-size: 11.5px; font-weight: 600; color: #0F172A;")
-                self.lbl_spec_struct.setToolTip(
+                struct_tip = (
                     f"{info.page_count:,} pages • {container_lbl} DjVu container • {info.bookmark_count:,} bookmarks"
                 )
+            self.lbl_spec_struct.setToolTip(struct_tip)
+            self.c_spec_struct.setToolTip(struct_tip)
 
         self.btn_tab_pages.setText(f"Pages ({info.page_count:,})")
         self.btn_tab_bookmarks.setText(f"Bookmarks ({info.bookmark_count:,})")
@@ -883,6 +1063,13 @@ class PreviewPanel(QFrame):
                 row.setData(0, Qt.ItemDataRole.UserRole, node.page)
                 row.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 row.setForeground(1, QColor("#475569"))
+                bm_tip = format_tooltip(
+                    node.title,
+                    f"Jumps to physical Page {node.page:,} of {info.page_count:,}.",
+                    note="Click to select this page; double-click to switch to Pages preview.",
+                )
+                row.setToolTip(0, bm_tip)
+                row.setToolTip(1, bm_tip)
                 if parent_item is None:
                     self.tree_bookmarks.addTopLevelItem(row)
                 else:

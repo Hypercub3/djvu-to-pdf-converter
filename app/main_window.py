@@ -93,6 +93,22 @@ from .preview_panel import PreviewPanel
 from .profiles import DEFAULT_PROFILE_ID, ProfileManager
 from .settings_panel import SettingsPanel
 from .settings_store import load_app_settings, save_app_settings
+from .tooltip_texts import (
+    COLOR_MODE_TOOLTIPS,
+    OUTPUT_FORMAT_TOOLTIPS,
+    PAGE_SIZE_TOOLTIPS,
+    QUALITY_PRESET_TOOLTIPS,
+    QUICK_DPI_TOOLTIPS,
+    describe_dynamic_dpi_tooltip,
+    describe_profile_tooltip,
+)
+from .tooltips import (
+    format_tooltip,
+    set_action_tooltip,
+    set_combo_item_tooltips,
+    set_menu_tooltip,
+    set_paired_tooltip,
+)
 from .workers import BatchConversionWorker, FileInspectorWorker
 
 
@@ -137,7 +153,13 @@ class _CollapsibleSplitterHandle(QSplitterHandle):
         self._hovered: bool = False
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.SplitHCursor)
-        self.setToolTip("Drag to resize • Double-click to collapse or restore Selected File")
+        self.setToolTip(
+            format_tooltip(
+                "Resize or Toggle Selected File Panel",
+                "Drag left or right to adjust how much horizontal space is given to the conversion queue versus the Selected File preview inspector.",
+                note="Double-click this divider handle to collapse or restore the Selected File panel.",
+            )
+        )
 
     def enterEvent(self, event) -> None:
         self._hovered = True
@@ -262,8 +284,28 @@ class MainWindow(QMainWindow):
         top_lay.setSpacing(6)
 
         self.btn_nav_batch = QPushButton("Batch Convert")
+        self.btn_nav_batch.setToolTip(
+            format_tooltip(
+                "Batch Convert Workspace",
+                "Manage your DjVu conversion queue, choose output profiles and quality options, preview pages/bookmarks/text, and run batch conversions.",
+                note="Drag and drop .djvu/.djv files or entire folders anywhere onto this window to add them.",
+            )
+        )
         self.btn_nav_results = QPushButton("Results")
+        self.btn_nav_results.setToolTip(
+            format_tooltip(
+                "Conversion Results & Audit Log",
+                "View completed, failed, and queued conversion results—including final PDF sizes, searchable text preservation, bookmark preservation, and detailed conversion notes.",
+                note="Double-click any completed row to open the generated file, or export the full batch log as CSV.",
+            )
+        )
         self.btn_nav_settings = QPushButton("Settings")
+        self.btn_nav_settings.setToolTip(
+            format_tooltip(
+                "Application Settings",
+                "Configure the DjVuLibre engine folder, default output destination, existing-file conflict policy, parallel worker threads, and thumbnail preview cache size.",
+            )
+        )
         self._nav_buttons = [self.btn_nav_batch, self.btn_nav_results, self.btn_nav_settings]
         self._nav_group = QButtonGroup(self)
 
@@ -281,6 +323,13 @@ class MainWindow(QMainWindow):
             "border-radius: 5px; padding: 4px 10px; font-size: 12px; font-weight: 600;"
         )
         self.btn_engine_alert.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_engine_alert.setToolTip(
+            format_tooltip(
+                "DjVuLibre Engine Missing",
+                "DjVuLibre's ddjvu, djvused, and djvudump command-line utilities could not be detected on this system.",
+                note="Click to open Settings and browse to your DjVuLibre installation folder or run Auto-Detect.",
+            )
+        )
         self.btn_engine_alert.clicked.connect(lambda: self._switch_top_tab(2))
         self.btn_engine_alert.setVisible(False)
         top_lay.addWidget(self.btn_engine_alert)
@@ -288,7 +337,13 @@ class MainWindow(QMainWindow):
         self.btn_toggle_preview = QPushButton("Hide Selected File »")
         self.btn_toggle_preview.setObjectName("IconNavButton")
         self.btn_toggle_preview.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_toggle_preview.setToolTip("Collapse or expand the Selected File preview panel")
+        self.btn_toggle_preview.setToolTip(
+            format_tooltip(
+                "Toggle Selected File Preview Panel",
+                "Collapse or expand the right-hand Selected File inspector (4-up page thumbnails, bookmarks tree, searchable text view, and Output Preview launcher).",
+                note="You can also double-click the vertical splitter handle between the queue and preview panel.",
+            )
+        )
         self.btn_toggle_preview.clicked.connect(self._toggle_preview_panel)
         top_lay.addWidget(self.btn_toggle_preview)
 
@@ -364,24 +419,65 @@ class MainWindow(QMainWindow):
         self.btn_add_files = QPushButton("Add Files...")
         self.btn_add_files.setObjectName("PrimaryButton")
         self.btn_add_files.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_add_files.setToolTip(
+            format_tooltip(
+                "Add DjVu Files to Queue",
+                "Open a file picker to add one or more .djvu or .djv documents to the conversion queue.",
+                details=[
+                    "Auto-inspection: Newly added files are inspected automatically in the background for page count, physical size, color layers, DPI, bookmarks, and OCR text.",
+                    "Deduplication: Files already present in the queue are skipped automatically.",
+                ],
+                note="Disabled while a batch conversion is actively running.",
+            )
+        )
         self.btn_add_files.clicked.connect(self.prompt_add_files)
         toolbar.addWidget(self.btn_add_files)
 
         self.btn_add_folder = QPushButton("Add Folder...")
         self.btn_add_folder.setObjectName("SecondaryButton")
         self.btn_add_folder.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_add_folder.setToolTip(
+            format_tooltip(
+                "Add Folder Recursively",
+                "Select a folder to recursively scan all subfolders and enqueue every .djvu and .djv document found inside.",
+                details=[
+                    "Folder mirroring: Records the chosen root folder so 'Mirror subfolder hierarchy' in Customize → Format & Naming can preserve your folder tree in the output folder.",
+                ],
+                note="Disabled while a batch conversion is actively running.",
+            )
+        )
         self.btn_add_folder.clicked.connect(self.prompt_add_folder)
         toolbar.addWidget(self.btn_add_folder)
 
         self.btn_remove = QPushButton("Remove")
         self.btn_remove.setObjectName("SecondaryButton")
         self.btn_remove.setEnabled(False)
+        self.btn_remove.setToolTip(
+            format_tooltip(
+                "Remove Selected Files from Queue",
+                "Removes the currently highlighted row(s) from the conversion queue and Results table.",
+                details=[
+                    "Safe action: Only removes items from the queue list—original DjVu files on disk are never deleted.",
+                ],
+                note="Shortcut: Delete key while the queue table has focus. Enabled when at least one row is selected and idle.",
+            )
+        )
         self.btn_remove.clicked.connect(self.remove_selected_items)
         toolbar.addWidget(self.btn_remove)
 
         self.btn_clear = QPushButton("Clear All")
         self.btn_clear.setObjectName("SecondaryButton")
         self.btn_clear.setEnabled(False)
+        self.btn_clear.setToolTip(
+            format_tooltip(
+                "Clear Entire Conversion Queue",
+                "Removes all files from the queue and clears the Results table and preview pane.",
+                details=[
+                    "Safe action: Original DjVu files and any already-converted output PDFs on disk remain untouched.",
+                ],
+                note="Enabled when the queue is non-empty and no conversion is running.",
+            )
+        )
         self.btn_clear.clicked.connect(self.clear_all_items)
         toolbar.addWidget(self.btn_clear)
 
@@ -389,6 +485,13 @@ class MainWindow(QMainWindow):
 
         lbl_drop_hint = QLabel("Drag & drop .djvu files or folders here")
         lbl_drop_hint.setObjectName("SubtleText")
+        lbl_drop_hint.setToolTip(
+            format_tooltip(
+                "Drag & Drop Import",
+                "Drop .djvu/.djv files or folders from Windows File Explorer anywhere onto this window to add them to the queue.",
+                note="Dropped folders are scanned recursively for DjVu files.",
+            )
+        )
         toolbar.addWidget(lbl_drop_hint)
 
         lay.addLayout(toolbar)
@@ -397,6 +500,61 @@ class MainWindow(QMainWindow):
         self.tbl_queue = QTableWidget(0, 8)
         self.tbl_queue.setHorizontalHeaderLabels(
             ["", "File (DjVu)", "Pages", "Page Size", "Color", "DPI", "Est. Size", "Status"]
+        )
+        queue_header_tips = [
+            format_tooltip(
+                "Select / Deselect All Files",
+                "Toggle inclusion of every file in the queue for batch conversion.",
+                note="Click to check all or uncheck all rows. Only checked files are processed when clicking Convert.",
+            ),
+            format_tooltip(
+                "File (DjVu) Column",
+                "Source DjVu filename and any active per-file profile or page-range override tag shown in brackets.",
+                note="Right-click any row for per-file conversion, profile overrides, quick settings, ordering, and Explorer shortcuts. Right-click header to resize columns.",
+            ),
+            format_tooltip(
+                "Pages Column",
+                "Total number of pages detected in the source DjVu document.",
+                note="Double-click the column divider or right-click this header to auto-fit column width.",
+            ),
+            format_tooltip(
+                "Page Size Column",
+                "Dominant physical page dimensions of the source DjVu (computed from pixels ÷ DPI). An asterisk (*) marks documents with mixed page sizes.",
+                note="Hover an individual cell for exact inch/millimeter/pixel measurements.",
+            ),
+            format_tooltip(
+                "Color / Layers Column",
+                "Detected DjVu page encoding and color layers: 1-bit B&W (JB2), Grayscale, Color, or compound multi-layer MRC.",
+                note="Hover an individual cell for the full per-page layer breakdown.",
+            ),
+            format_tooltip(
+                "DPI Column",
+                "Source scan resolution in dots per inch (median or min–max range; '~' indicates assumed 300 DPI when metadata is absent).",
+            ),
+            format_tooltip(
+                "Estimated / Actual Output Size",
+                "Predicted output size ('~') based on inspected DjVu layers and active options, or exact size after conversion completes.",
+                note="Updates live as you switch profiles, quality presets, color modes, or resolution settings.",
+            ),
+            format_tooltip(
+                "Conversion Status & Progress",
+                "Shows each file's current queue state (Inspecting, Queued, live progress bar while Converting, Paused, Completed, Stopped, Skipped, or Failed).",
+            ),
+        ]
+        for col_i, tip_txt in enumerate(queue_header_tips):
+            h_item = self.tbl_queue.horizontalHeaderItem(col_i)
+            if h_item is not None:
+                h_item.setToolTip(tip_txt)
+        self.tbl_queue.setToolTip(
+            format_tooltip(
+                "Batch Conversion Queue",
+                "Lists all queued DjVu documents with inspected page count, dimensions, color layers, DPI, estimated output size, and conversion status.",
+                details=[
+                    "Add files: Click 'Add Files...', 'Add Folder...', or drag and drop .djvu files/folders here.",
+                    "Multi-select: Ctrl+Click or Shift+Click rows, then right-click for bulk overrides or removal.",
+                    "Per-file menu: Right-click any row to convert immediately, assign a profile, set a page range, or open Output Preview.",
+                ],
+            )
         )
         self.queue_header = CheckableHeaderView(self.tbl_queue)
         self.tbl_queue.setHorizontalHeader(self.queue_header)
@@ -455,12 +613,25 @@ class MainWindow(QMainWindow):
         footer.setContentsMargins(2, 0, 2, 0)
         self.lbl_queue_totals = QLabel("0 files • 0 pages • Est. total size: 0 B")
         self.lbl_queue_totals.setObjectName("SubtleText")
+        self.lbl_queue_totals.setToolTip(
+            format_tooltip(
+                "Checked Batch Totals",
+                "Aggregate count of checked valid files, total pages, combined source DjVu size, and estimated (or actual completed) total output size.",
+                note="Updates live whenever you check/uncheck files or change profiles and conversion options.",
+            )
+        )
         footer.addWidget(self.lbl_queue_totals)
 
         footer.addStretch(1)
 
         self.lbl_queue_eta = QLabel("Ready")
         self.lbl_queue_eta.setObjectName("SubtleText")
+        self.lbl_queue_eta.setToolTip(
+            format_tooltip(
+                "Batch Status & Time Remaining",
+                "Displays current batch conversion progress, active file index, pause/stop state, and estimated remaining duration.",
+            )
+        )
         footer.addWidget(self.lbl_queue_eta)
         lay.addLayout(footer)
 
@@ -488,8 +659,19 @@ class MainWindow(QMainWindow):
 
         self.cmb_quick_profile = QComboBox()
         self.cmb_quick_profile.setMinimumWidth(215)
-        self.cmb_quick_profile.setToolTip(
-            "Switch all output format, color/B&W, compression, layout, and PDF settings in bulk"
+        set_paired_tooltip(
+            format_tooltip(
+                "Active Output Profile",
+                "Switch all output format, quality preset, color/B&W mode, compression codecs, page layout, PDF standard, and naming settings in bulk.",
+                details=[
+                    "Built-in profiles: Ready-to-use presets for Default, E-Ink B&W, Mask Only, Grayscale, Archival PDF/A-2b, Legacy PDF 1.4, Tablet Reader, Ultra Compact, CBZ, and TIFF.",
+                    "Custom profiles: Any custom presets you save in 'Customize...' appear below the separator.",
+                    "Per-file exceptions: Files with per-file overrides keep their own override until cleared.",
+                ],
+                note="Open the dropdown and hover over any profile to read its full configuration.",
+            ),
+            lbl_prof,
+            self.cmb_quick_profile,
         )
         self.cmb_quick_profile.currentIndexChanged.connect(self._on_quick_profile_changed)
         hdr_row.addWidget(self.cmb_quick_profile)
@@ -498,7 +680,17 @@ class MainWindow(QMainWindow):
         self.btn_customize_output.setObjectName("SecondaryButton")
         self.btn_customize_output.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_customize_output.setToolTip(
-            "Customize color/B&W, compression codecs, page size, cropping, PDF/A, security, formats, and saved profiles"
+            format_tooltip(
+                "Customize Output Format & Profiles",
+                "Opens the full 5-tab customization dialog to fine-tune every conversion parameter and manage saved custom profiles.",
+                details=[
+                    "Color & Cleanup: Color mode, B&W binarization, MRC layers, paper whitening, contrast/gamma, despeckle, dark-mode invert.",
+                    "Compression & Codecs: Target DPI/Scale %, layer DPI caps, JPEG/JP2/JBIG2 tuning, max PDF MB cap.",
+                    "Page Layout & Split: Standard/custom paper sizes, margins, auto-crop, trim whitespace, deskew, spread splitting, page ranges, and multi-file splitting.",
+                    "PDF, Metadata & Security: PDF 1.5+/1.4/PDF/A-2b, Fast Web View, initial view, Roman page labels, metadata, and AES-256 encryption.",
+                    "Format & Naming: PDF, TIFF, CBZ, or TXT export, filename templates, and subfolder mirroring.",
+                ],
+            )
         )
         self.btn_customize_output.clicked.connect(self._open_customize_dialog)
         hdr_row.addWidget(self.btn_customize_output)
@@ -506,7 +698,13 @@ class MainWindow(QMainWindow):
         self.btn_reset_default_profile = QPushButton("Reset Default")
         self.btn_reset_default_profile.setObjectName("IconNavButton")
         self.btn_reset_default_profile.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_reset_default_profile.setToolTip("Restore all conversion settings to the Default profile")
+        self.btn_reset_default_profile.setToolTip(
+            format_tooltip(
+                "Reset to Factory Default Profile",
+                "Immediately restores all global conversion options to the built-in Default profile (Match source quality, Auto color, 3-layer MRC, preserve bookmarks & text, native page size, modern PDF 1.5+).",
+                note="Does not delete your saved custom profiles or remove per-file overrides already assigned in the queue.",
+            )
+        )
         self.btn_reset_default_profile.clicked.connect(self._restore_default_profile)
         hdr_row.addWidget(self.btn_reset_default_profile)
 
@@ -520,6 +718,13 @@ class MainWindow(QMainWindow):
         )
         self.lbl_active_custom_tags.setWordWrap(True)
         self.lbl_active_custom_tags.setVisible(False)
+        self.lbl_active_custom_tags.setToolTip(
+            format_tooltip(
+                "Active Profile & Customizations Summary",
+                "Highlights every non-default setting currently active in your global conversion profile.",
+                note="Click 'Customize...' to inspect or modify these settings, or 'Reset Default' to return to standard defaults.",
+            )
+        )
         lay.addWidget(self.lbl_active_custom_tags)
 
         # 3-Column Options Layout: Preserve Checkboxes | Output Quality Radios | Quick Overrides & Impact
@@ -531,16 +736,42 @@ class MainWindow(QMainWindow):
         col_preserve.setSpacing(8)
         lbl_pres_hdr = QLabel("Content Preservation")
         lbl_pres_hdr.setStyleSheet("font-weight: 600; color: #0F172A;")
+        lbl_pres_hdr.setToolTip(
+            format_tooltip(
+                "Content Preservation Options",
+                "Controls whether non-visual structural layers embedded inside source DjVu files (clickable outline bookmarks and hidden OCR text) are carried over into output PDFs.",
+            )
+        )
         col_preserve.addWidget(lbl_pres_hdr)
 
         self.chk_preserve_bookmarks = QCheckBox("Preserve bookmarks (if available)")
-        self.chk_preserve_bookmarks.setToolTip("Transfer embedded DjVu outline/bookmarks into the output PDF")
+        self.chk_preserve_bookmarks.setToolTip(
+            format_tooltip(
+                "Preserve Embedded Bookmarks (Table of Contents)",
+                "Transfers the DjVu document's hierarchical outline/bookmarks (NAVM chunk) into native clickable PDF bookmarks.",
+                details=[
+                    "Page remapping: Automatically remaps bookmark targets when custom page ranges, spread splitting, or PDF volume splitting are used.",
+                    "If none in source: Gracefully skipped and reported as 'None in source' in Results.",
+                ],
+                note="Applies to PDF output; ignored for TIFF, CBZ, and Plain Text formats.",
+            )
+        )
         self.chk_preserve_bookmarks.setChecked(True)
         self.chk_preserve_bookmarks.toggled.connect(self._on_main_control_changed)
         col_preserve.addWidget(self.chk_preserve_bookmarks)
 
         self.chk_preserve_text = QCheckBox("Preserve searchable text (if available)")
-        self.chk_preserve_text.setToolTip("Embed DjVu hidden OCR text layer for search and copy/paste in PDF")
+        self.chk_preserve_text.setToolTip(
+            format_tooltip(
+                "Preserve Embedded Searchable OCR Text",
+                "Embeds each DjVu page's hidden text layer (TXTz/TXTa chunks) as an invisible, accurately aligned PDF text layer for Ctrl+F searching and copy/paste.",
+                details=[
+                    "Zero font bloat: Uses a compact dynamically synthesized glyphless TrueType font (~1 KB) supporting full BMP Unicode scripts, math symbols, and accents.",
+                    "Geometry sync: Automatically transforms word coordinates if page size normalization, cropping, or margins are applied.",
+                ],
+                note="Does not perform new OCR on image-only DjVu files that have no embedded text layer.",
+            )
+        )
         self.chk_preserve_text.setChecked(True)
         self.chk_preserve_text.toggled.connect(self._on_main_control_changed)
         col_preserve.addWidget(self.chk_preserve_text)
@@ -559,27 +790,37 @@ class MainWindow(QMainWindow):
 
         lbl_q_info = QLabel("ⓘ")
         lbl_q_info.setStyleSheet("color: #64748B; font-size: 13px;")
-        lbl_q_info.setToolTip(
-            "• Match source: Preserves lossless 1-bit CCITT Group 4 (or lossless JBIG2) at native DPI.\n"
-            "  Automatically falls back to High quality for IW44 wavelet / multi-layer MRC pages.\n"
-            "• High: Native resolution with MRC layer preservation, JPX/JPEG (Q=90), and lossless masks.\n"
-            "• Standard: Capped at 200 DPI (MRC + JPX/JPEG Q=74) for balanced size and visual clarity.\n"
-            "• Compact: Capped at 130 DPI (MRC + paper whitening + G4/JBIG2) for compact sharing.\n"
-            "• Ultra Compact: Aggressive MRC background scaling, adaptive 1-bit scan cleanup on text-only\n"
-            "  wavelet pages, paper whitening, and JBIG2/JPX compression for minimum archive size.\n"
-            "• Custom: Uses custom DPI, codec, color, or B&W parameters configured via Customize..."
+        quality_overview_tip = format_tooltip(
+            "Output Quality Presets Overview",
+            "Controls resolution caps, MRC layer compression, paper cleanup, and continuous-tone quality across converted pages.",
+            details=[
+                "Match source: Lossless 1-bit CCITT G4 / lossless JBIG2 at native DPI; falls back to High on IW44/MRC pages.",
+                "High: Native resolution with 3-layer MRC, JPEG Q=90 / JPX, and lossless text masks.",
+                "Standard: Balanced 200 DPI photo / 240 DPI mask cap (JPEG Q=74 / JPX).",
+                "Compact: 130 DPI photo / 160–220 DPI mask cap with light paper whitening.",
+                "Ultra Compact: Aggressive background scaling, scan cleanup, and JBIG2/JPX compression.",
+                "Custom: Uses fine-tuned settings from Customize… or a custom profile.",
+            ],
+            note="Hover any individual radio button below for detailed codec and DPI specifications.",
         )
+        set_paired_tooltip(quality_overview_tip, lbl_q, lbl_q_info)
         q_hdr.addWidget(lbl_q_info)
         q_hdr.addStretch(1)
         col_quality.addLayout(q_hdr)
 
         self.quality_group = QButtonGroup(self)
         self.rad_match = QRadioButton("Match source (recommended)")
+        self.rad_match.setToolTip(QUALITY_PRESET_TOOLTIPS[QualityPreset.MATCH_SOURCE.value])
         self.rad_high = QRadioButton("High (larger file, best fidelity)")
+        self.rad_high.setToolTip(QUALITY_PRESET_TOOLTIPS[QualityPreset.HIGH.value])
         self.rad_standard = QRadioButton("Standard (balanced size and quality)")
+        self.rad_standard.setToolTip(QUALITY_PRESET_TOOLTIPS[QualityPreset.STANDARD.value])
         self.rad_compact = QRadioButton("Compact (smaller file)")
+        self.rad_compact.setToolTip(QUALITY_PRESET_TOOLTIPS[QualityPreset.COMPACT.value])
         self.rad_ultra_compact = QRadioButton("Ultra Compact (max compression)")
+        self.rad_ultra_compact.setToolTip(QUALITY_PRESET_TOOLTIPS[QualityPreset.ULTRA_COMPACT.value])
         self.rad_custom = QRadioButton("Custom (via Profile / Customize…)")
+        self.rad_custom.setToolTip(QUALITY_PRESET_TOOLTIPS[QualityPreset.CUSTOM.value])
 
         self.rad_match.setChecked(True)
         for idx, rad in enumerate([
@@ -612,6 +853,13 @@ class MainWindow(QMainWindow):
         qo_hdr.setSpacing(6)
         lbl_qo_title = QLabel("Quick Overrides")
         lbl_qo_title.setStyleSheet("font-weight: 700; font-size: 12px; color: #0F172A; border: none;")
+        lbl_qo_title.setToolTip(
+            format_tooltip(
+                "Quick Global Overrides",
+                "Rapidly adjust the four most common output parameters—Color Mode, Format, Page Size, and Resolution—directly on the main screen without opening Customize….",
+                note="Changes update the active profile immediately and refresh live size estimates and Output Preview.",
+            )
+        )
         qo_hdr.addWidget(lbl_qo_title)
         qo_hdr.addStretch(1)
 
@@ -619,6 +867,13 @@ class MainWindow(QMainWindow):
         self.lbl_impact_badge.setStyleSheet(
             "font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 8px; "
             "background: #E2E8F0; color: #334155; border: none;"
+        )
+        self.lbl_impact_badge.setToolTip(
+            format_tooltip(
+                "Estimated Size Impact Indicator",
+                "Shows the projected percentage size change of the converted output compared against the source DjVu file(s) for the current settings.",
+                note="Green indicates smaller output than DjVu; blue indicates roughly 1:1 lossless parity; amber indicates larger output.",
+            )
         )
         qo_hdr.addWidget(self.lbl_impact_badge)
         qo_lay.addLayout(qo_hdr)
@@ -636,6 +891,7 @@ class MainWindow(QMainWindow):
             vl.setSpacing(1)
             lbl = QLabel(caption)
             lbl.setStyleSheet("font-size: 10.5px; font-weight: 600; color: #475569; border: none;")
+            lbl.setToolTip(combo.toolTip())
             vl.addWidget(lbl)
             vl.addWidget(combo)
             return box
@@ -645,7 +901,14 @@ class MainWindow(QMainWindow):
         self.cmb_quick_color.addItem("Force Color", ColorMode.COLOR.value)
         self.cmb_quick_color.addItem("Grayscale", ColorMode.GRAYSCALE.value)
         self.cmb_quick_color.addItem("1-bit B&W", ColorMode.BW_1BIT.value)
-        self.cmb_quick_color.setToolTip("Override output color mode for the active profile")
+        self.cmb_quick_color.setToolTip(
+            format_tooltip(
+                "Quick Override: Color Mode",
+                "Choose whether pages keep their native DjVu color space or are converted to 24-bit RGB Color, 8-bit Grayscale, or crisp 1-bit Black & White.",
+                note="Open the dropdown and hover any option to inspect its trade-offs, or use Customize → Color & Cleanup for B&W binarization thresholds.",
+            )
+        )
+        set_combo_item_tooltips(self.cmb_quick_color, COLOR_MODE_TOOLTIPS)
         self.cmb_quick_color.currentIndexChanged.connect(self._on_quick_override_changed)
 
         self.cmb_quick_format = QComboBox()
@@ -653,7 +916,14 @@ class MainWindow(QMainWindow):
         self.cmb_quick_format.addItem("TIFF (.tif)", OutputFormat.TIFF.value)
         self.cmb_quick_format.addItem("CBZ (.cbz)", OutputFormat.CBZ.value)
         self.cmb_quick_format.addItem("Text (.txt)", OutputFormat.TXT.value)
-        self.cmb_quick_format.setToolTip("Choose target output container format")
+        self.cmb_quick_format.setToolTip(
+            format_tooltip(
+                "Quick Override: Output Format",
+                "Choose the target container format for converted files: searchable PDF (default), archival Multi-Page TIFF, CBZ image archive, or extracted Plain Text.",
+                note="Open the dropdown and hover any format for details, or open Customize → Format & Naming for TIFF/CBZ codec tuning.",
+            )
+        )
+        set_combo_item_tooltips(self.cmb_quick_format, OUTPUT_FORMAT_TOOLTIPS)
         self.cmb_quick_format.currentIndexChanged.connect(self._on_quick_override_changed)
 
         self.cmb_quick_pagesize = QComboBox()
@@ -663,12 +933,25 @@ class MainWindow(QMainWindow):
         self.cmb_quick_pagesize.addItem("US Legal", PageSizeMode.LEGAL.value)
         self.cmb_quick_pagesize.addItem("6 × 9 in Trade", PageSizeMode.TRADE_6X9.value)
         self.cmb_quick_pagesize.addItem("Custom…", "open_custom_pagesize")
-        self.cmb_quick_pagesize.setToolTip("Override physical PDF page dimensions")
+        self.cmb_quick_pagesize.setToolTip(
+            format_tooltip(
+                "Quick Override: Page Size",
+                "Preserve each page's physical book dimensions or scale and center every page onto a standard paper sheet (US Letter, A4, US Legal, 6×9 Trade Book, or Custom mm).",
+                note="Hidden searchable OCR text coordinates automatically scale to stay aligned with the page image.",
+            )
+        )
+        set_combo_item_tooltips(self.cmb_quick_pagesize, PAGE_SIZE_TOOLTIPS)
         self.cmb_quick_pagesize.currentIndexChanged.connect(self._on_quick_override_changed)
 
         self.cmb_quick_dpi = QComboBox()
         self._populate_quick_dpi_combo(self.active_profile)
-        self.cmb_quick_dpi.setToolTip("Set target output DPI or use automatic quality preset caps")
+        self.cmb_quick_dpi.setToolTip(
+            format_tooltip(
+                "Quick Override: Output Resolution (DPI)",
+                "Keep automatic quality-preset resolution caps or enforce an exact target output DPI (150–600 DPI) across all pages.",
+                note="Choose 'More DPI Options…' for any custom DPI (36–1200), Scale %, or independent Text Mask vs. Background caps.",
+            )
+        )
         self.cmb_quick_dpi.currentIndexChanged.connect(self._on_quick_override_changed)
 
         qo_grid.addWidget(_make_qo_field("Color Mode", self.cmb_quick_color), 0, 0)
@@ -693,6 +976,14 @@ class MainWindow(QMainWindow):
         self.lbl_impact_secondary.setStyleSheet("font-size: 10.5px; color: #475569; border: none;")
         self.lbl_impact_secondary.setWordWrap(True)
         qo_lay.addWidget(self.lbl_impact_secondary)
+        set_paired_tooltip(
+            format_tooltip(
+                "Live Size & Pipeline Impact Preview",
+                "Summarizes the incoming DjVu size versus estimated (or completed) output size and the exact encoding pipeline (codec, DPI, color, MRC layers) that will be used for the selected file(s) or batch.",
+            ),
+            self.lbl_impact_primary,
+            self.lbl_impact_secondary,
+        )
         qo_lay.addStretch(1)
 
         cols.addWidget(self.quick_overrides_box, 5)
@@ -714,11 +1005,31 @@ class MainWindow(QMainWindow):
             def_out = os.path.normpath(self.settings.default_output_folder) if self.settings.default_output_folder else ""
             self.txt_output_folder.setText(def_out)
             self.txt_output_folder.setPlaceholderText("Select destination folder for converted PDFs...")
+        set_paired_tooltip(
+            format_tooltip(
+                "Destination Output Folder",
+                "Directory where converted PDF, TIFF, CBZ, or TXT files will be written.",
+                details=[
+                    "Auto-created: If the folder does not yet exist, it will be created automatically when conversion starts.",
+                    "When disabled: 'Save converted PDFs in the same folder as each source DjVu file' is enabled in Settings.",
+                ],
+                note="Remembered automatically across sessions when saving to a dedicated output folder.",
+            ),
+            lbl_out,
+            self.txt_output_folder,
+        )
         out_row.addWidget(self.txt_output_folder, 1)
 
         self.btn_browse_output = QPushButton("Browse...")
         self.btn_browse_output.setObjectName("SecondaryButton")
         self.btn_browse_output.setEnabled(not self.settings.save_alongside_source)
+        self.btn_browse_output.setToolTip(
+            format_tooltip(
+                "Browse for Output Folder",
+                "Open a folder picker to choose where converted output files should be saved.",
+                note="Disabled when 'Save converted PDFs in the same folder as each source DjVu file' is enabled in Settings.",
+            )
+        )
         self.btn_browse_output.clicked.connect(self._browse_output_folder)
         out_row.addWidget(self.btn_browse_output)
         lay.addLayout(out_row)
@@ -738,6 +1049,14 @@ class MainWindow(QMainWindow):
         self.bar_overall.setRange(0, 100)
         self.bar_overall.setValue(0)
         self.bar_overall.setTextVisible(False)
+        set_paired_tooltip(
+            format_tooltip(
+                "Overall Batch Conversion Progress",
+                "Tracks aggregate completion across all files in the active conversion batch, weighted page-by-page.",
+            ),
+            self.lbl_overall_progress,
+            self.bar_overall,
+        )
         prog_left.addWidget(self.bar_overall)
         prog_row.addLayout(prog_left, 1)
 
@@ -747,6 +1066,17 @@ class MainWindow(QMainWindow):
         self.btn_start_pause.setMinimumHeight(34)
         self.btn_start_pause.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_start_pause.setEnabled(False)
+        self.btn_start_pause.setToolTip(
+            format_tooltip(
+                "Start / Pause / Resume Batch Conversion",
+                "Converts all checked, valid DjVu files in the queue using the active profile (plus any per-file overrides).",
+                details=[
+                    "Smart re-run: Converts pending/uncompleted checked files first; if all checked files are already completed, re-converts all checked files.",
+                    "While running: Click to cleanly pause after in-flight pages finish, then click again to resume.",
+                ],
+                note="Requires at least one checked, successfully inspected DjVu file and a configured DjVuLibre engine.",
+            )
+        )
         self.btn_start_pause.clicked.connect(self._on_start_or_pause_clicked)
         prog_row.addWidget(self.btn_start_pause)
 
@@ -755,6 +1085,17 @@ class MainWindow(QMainWindow):
         self.btn_stop.setMinimumWidth(98)
         self.btn_stop.setMinimumHeight(34)
         self.btn_stop.setEnabled(False)
+        self.btn_stop.setToolTip(
+            format_tooltip(
+                "Stop Active Conversion",
+                "Safely cancels the running batch conversion as soon as current worker pages finish.",
+                details=[
+                    "Already completed files: Kept intact on disk and in the Results log.",
+                    "In-progress file: Partial temporary output is discarded cleanly and marked 'Stopped'.",
+                ],
+                note="Enabled only while a conversion batch is running or paused.",
+            )
+        )
         self.btn_stop.clicked.connect(self._on_stop_clicked)
         prog_row.addWidget(self.btn_stop)
 
@@ -779,17 +1120,36 @@ class MainWindow(QMainWindow):
 
         self.lbl_results_counts = QLabel("Completed: 0   |   In progress: 0   |   Queued: 0")
         self.lbl_results_counts.setObjectName("SubtleText")
+        self.lbl_results_counts.setToolTip(
+            format_tooltip(
+                "Batch Status Counters",
+                "Live breakdown of completed, currently converting/paused, queued, and failed files across the entire queue.",
+            )
+        )
         hdr_row.addWidget(self.lbl_results_counts)
 
         hdr_row.addSpacing(8)
         self.btn_open_folder = QPushButton("Open Output Folder")
         self.btn_open_folder.setObjectName("IconNavButton")
+        self.btn_open_folder.setToolTip(
+            format_tooltip(
+                "Open Output Folder in File Explorer",
+                "Opens the destination output directory in Windows Explorer (or reveals the selected file's converted output when 'Save alongside source' is enabled).",
+            )
+        )
         self.btn_open_folder.clicked.connect(self._open_output_folder)
         hdr_row.addWidget(self.btn_open_folder)
 
         self.btn_export_csv = QPushButton("Export CSV")
         self.btn_export_csv.setObjectName("IconNavButton")
         self.btn_export_csv.setEnabled(False)
+        self.btn_export_csv.setToolTip(
+            format_tooltip(
+                "Export Results Log as CSV",
+                "Saves a UTF-8 spreadsheet report (.csv) containing source paths, sizes, page counts, dimensions, codecs, output paths, final sizes, preservation status, and notes.",
+                note="Enabled once at least one file has completed or failed conversion.",
+            )
+        )
         self.btn_export_csv.clicked.connect(self._export_results_csv)
         hdr_row.addWidget(self.btn_export_csv)
 
@@ -799,6 +1159,44 @@ class MainWindow(QMainWindow):
         self.tbl_results = QTableWidget(0, 6)
         self.tbl_results.setHorizontalHeaderLabels(
             ["File", "Status", "PDF Size", "Text Preserved", "Bookmarks Preserved", "Notes"]
+        )
+        results_header_tips = [
+            format_tooltip(
+                "File Column",
+                "Source filename with its status icon. Double-click any completed row to open the converted output file directly.",
+                note="Right-click any row to open the converted file or reveal it in File Explorer.",
+            ),
+            format_tooltip(
+                "Conversion Status",
+                "Final or live conversion state for each queued item (Queued, Converting %, Paused, Completed, Stopped, Skipped, or Failed).",
+            ),
+            format_tooltip(
+                "Output File Size",
+                "Exact final file size on disk of the generated PDF, TIFF, CBZ, or TXT output after conversion finishes.",
+            ),
+            format_tooltip(
+                "Searchable Text Preserved",
+                "Indicates whether embedded DjVu OCR text was written into the output PDF ('Yes', 'None in source', 'Not requested', or 'No').",
+            ),
+            format_tooltip(
+                "Bookmarks Preserved",
+                "Indicates whether embedded DjVu outline bookmarks were copied into the output PDF ('Yes', 'None in source', 'Not requested', or 'No').",
+            ),
+            format_tooltip(
+                "Conversion Notes & Diagnostics",
+                "Summarizes active codecs, MRC/JBIG2/JPX counts, quality fallbacks, split parts, elapsed duration, or any error message.",
+            ),
+        ]
+        for col_i, tip_txt in enumerate(results_header_tips):
+            rh_item = self.tbl_results.horizontalHeaderItem(col_i)
+            if rh_item is not None:
+                rh_item.setToolTip(tip_txt)
+        self.tbl_results.setToolTip(
+            format_tooltip(
+                "Conversion Results Table",
+                "Audit table tracking every file's conversion outcome, final size, OCR text preservation, bookmark preservation, and detailed encoder notes.",
+                note="Double-click a completed row to open the output file, or right-click to reveal it in Windows Explorer.",
+            )
         )
         rh = self.tbl_results.horizontalHeader()
         rh.setMinimumSectionSize(44)
@@ -846,6 +1244,12 @@ class MainWindow(QMainWindow):
         # Bottom Summary Info Banner (matches mockup)
         self.summary_banner = QFrame()
         self.summary_banner.setObjectName("SummaryBanner")
+        self.summary_banner.setToolTip(
+            format_tooltip(
+                "Batch Conversion Summary",
+                "Aggregates total completed files, percentage of files with preserved searchable text and bookmarks, quality fallback counts, and any failures.",
+            )
+        )
         sb_lay = QHBoxLayout(self.summary_banner)
         sb_lay.setContentsMargins(12, 7, 12, 7)
         sb_lay.setSpacing(8)
@@ -888,17 +1292,33 @@ class MainWindow(QMainWindow):
         hdr = table.horizontalHeader()
         col = hdr.logicalIndexAt(pos)
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
 
         if col >= min_col:
             col_item = table.horizontalHeaderItem(col)
             col_name = col_item.text() if col_item is not None and col_item.text() else "Column"
             act_fit_one = QAction(f"Size '{col_name}' to Fit", self)
+            set_action_tooltip(
+                act_fit_one,
+                format_tooltip(
+                    f"Size '{col_name}' to Fit",
+                    f"Automatically resizes the '{col_name}' column so its header text and longest visible cell value fit cleanly without clipping.",
+                    note="Shortcut: Double-click the right edge divider of any column header.",
+                ),
+            )
             act_fit_one.triggered.connect(
                 lambda: self._auto_fit_table_column(table, col, min_col=min_col)
             )
             menu.addAction(act_fit_one)
 
         act_fit_all = QAction("Size All Columns to Fit", self)
+        set_action_tooltip(
+            act_fit_all,
+            format_tooltip(
+                "Size All Columns to Fit",
+                "Automatically resizes every resizable column in this table to fit its header and current cell contents.",
+            ),
+        )
         act_fit_all.triggered.connect(
             lambda: [
                 self._auto_fit_table_column(table, c, min_col=min_col)
@@ -909,6 +1329,13 @@ class MainWindow(QMainWindow):
 
         menu.addSeparator()
         act_reset = QAction("Reset Default Column Widths", self)
+        set_action_tooltip(
+            act_reset,
+            format_tooltip(
+                "Reset Default Column Widths",
+                "Restores all column widths in this table back to their standard balanced default layout.",
+            ),
+        )
         act_reset.triggered.connect(
             lambda: [
                 table.setColumnWidth(c, default_widths[c])
@@ -1007,7 +1434,11 @@ class MainWindow(QMainWindow):
             self.cmb_quick_profile.clear()
             for p in self.profile_manager.builtin_profiles():
                 lbl = f"★ {p.name}" if p.id == DEFAULT_PROFILE_ID else p.name
+                idx_p = self.cmb_quick_profile.count()
                 self.cmb_quick_profile.addItem(lbl, p.id)
+                self.cmb_quick_profile.setItemData(
+                    idx_p, describe_profile_tooltip(p), Qt.ItemDataRole.ToolTipRole
+                )
             customs = self.profile_manager.custom_profiles()
             if customs:
                 self.cmb_quick_profile.insertSeparator(self.cmb_quick_profile.count())
@@ -1023,7 +1454,11 @@ class MainWindow(QMainWindow):
                     hdr_item.setForeground(QColor("#475569"))
                     hdr_item.setBackground(QColor("#F1F5F9"))
                 for p in customs:
+                    idx_c = self.cmb_quick_profile.count()
                     self.cmb_quick_profile.addItem(p.name, p.id)
+                    self.cmb_quick_profile.setItemData(
+                        idx_c, describe_profile_tooltip(p), Qt.ItemDataRole.ToolTipRole
+                    )
             target_id = select_id or self.active_profile.id
             idx = self.cmb_quick_profile.findData(target_id)
             self.cmb_quick_profile.setCurrentIndex(idx if idx >= 0 else 0)
@@ -1059,6 +1494,11 @@ class MainWindow(QMainWindow):
                 self.cmb_quick_dpi.addItem(f"Layer Cap ({'/'.join(parts)} DPI)", selected_key)
 
             self.cmb_quick_dpi.addItem("More DPI Options…", "open_customize")
+            for i in range(self.cmb_quick_dpi.count()):
+                dk = str(self.cmb_quick_dpi.itemData(i) or "auto")
+                self.cmb_quick_dpi.setItemData(
+                    i, describe_dynamic_dpi_tooltip(dk), Qt.ItemDataRole.ToolTipRole
+                )
             idx = self.cmb_quick_dpi.findData(selected_key)
             self.cmb_quick_dpi.setCurrentIndex(idx if idx >= 0 else 0)
         finally:
@@ -1079,6 +1519,28 @@ class MainWindow(QMainWindow):
                     f"Custom ({p.custom_page_width_mm:g} × {p.custom_page_height_mm:g} mm)",
                     PageSizeMode.CUSTOM.value,
                 )
+                self.cmb_quick_pagesize.setItemData(
+                    insert_at,
+                    format_tooltip(
+                        f"Active Custom Size ({p.custom_page_width_mm:g} × {p.custom_page_height_mm:g} mm)",
+                        "Fits and centers every page proportionally onto your custom physical paper dimensions.",
+                        note="Select 'Custom…' to edit these millimeter dimensions.",
+                    ),
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+            set_combo_item_tooltips(self.cmb_quick_pagesize, PAGE_SIZE_TOOLTIPS)
+            if p.page_size_mode == PageSizeMode.CUSTOM:
+                c_idx = self.cmb_quick_pagesize.findData(PageSizeMode.CUSTOM.value)
+                if c_idx >= 0:
+                    self.cmb_quick_pagesize.setItemData(
+                        c_idx,
+                        format_tooltip(
+                            f"Active Custom Size ({p.custom_page_width_mm:g} × {p.custom_page_height_mm:g} mm)",
+                            "Fits and centers every page proportionally onto your custom physical paper dimensions.",
+                            note="Select 'Custom…' to edit these millimeter dimensions.",
+                        ),
+                        Qt.ItemDataRole.ToolTipRole,
+                    )
             idx = self.cmb_quick_pagesize.findData(p.page_size_mode.value)
             self.cmb_quick_pagesize.setCurrentIndex(idx if idx >= 0 else 0)
         finally:
@@ -1448,6 +1910,7 @@ class MainWindow(QMainWindow):
         target_sfx = f" ({n_sel} files)" if n_sel > 1 else ""
 
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
 
         # --- 1. Convert Selected Now & Output Preview ---
         if n_sel > 0:
@@ -1469,6 +1932,17 @@ class MainWindow(QMainWindow):
                 )
             )
             act_conv_now.setEnabled(can_conv_sel)
+            set_action_tooltip(
+                act_conv_now,
+                format_tooltip(
+                    "Convert Selected Immediately",
+                    f"Immediately runs conversion on only the {'selected ' + str(n_sel) + ' files' if n_sel > 1 else 'clicked file'}, without changing other rows' checkboxes.",
+                    details=[
+                        "Overrides honored: Each selected file uses its own per-file override if set, or the global active profile otherwise.",
+                    ],
+                    note="Disabled if a batch is already running, DjVuLibre is missing, or selected files have not finished inspection.",
+                ),
+            )
             act_conv_now.triggered.connect(lambda: self._convert_selected_rows_now(list(sel_rows)))
             menu.addAction(act_conv_now)
 
@@ -1480,6 +1954,14 @@ class MainWindow(QMainWindow):
                 and primary_item.page_count > 0
             )
             act_out_prev.setEnabled(can_prev)
+            set_action_tooltip(
+                act_out_prev,
+                format_tooltip(
+                    "Open Live Output Preview",
+                    "Opens the resizable WYSIWYG Output Preview window for this file, rendering a real converted page with exact encoded byte size, active codec/DPI tags, zoom/pan, and side-by-side comparison.",
+                    note="Reflects any per-file override assigned to this file.",
+                ),
+            )
             act_out_prev.triggered.connect(lambda: self._open_row_in_output_preview(primary_row))
             menu.addAction(act_out_prev)
             menu.addSeparator()
@@ -1487,10 +1969,25 @@ class MainWindow(QMainWindow):
             # --- 2. Bulk Profile Overrides, Quick Overrides & Copy/Paste ---
             prof_menu = menu.addMenu(f"Assign Profile Override{target_sfx}")
             prof_menu.setEnabled(is_idle)
+            set_menu_tooltip(
+                prof_menu,
+                format_tooltip(
+                    "Assign Per-File Profile Override",
+                    f"Assign a specific built-in or custom Output Profile to {'these ' + str(n_sel) + ' selected files' if n_sel > 1 else 'this file'} independently of the global active profile.",
+                    note="Overridden files display their active override badge in brackets next to their filename.",
+                ),
+            )
 
             act_global = QAction("Use Global Active Profile (No Override)", self)
             act_global.setCheckable(True)
             act_global.setChecked(all(it.profile_override is None for it in sel_items))
+            set_action_tooltip(
+                act_global,
+                format_tooltip(
+                    "Use Global Active Profile",
+                    "Clears any per-file profile override so the selected file(s) automatically follow the main global Profile and Quick Overrides.",
+                ),
+            )
             act_global.triggered.connect(lambda: self._set_rows_profile_override(list(sel_rows), None))
             prof_menu.addAction(act_global)
             prof_menu.addSeparator()
@@ -1501,6 +1998,7 @@ class MainWindow(QMainWindow):
                 act_p.setChecked(
                     all(it.profile_override is not None and it.profile_override.id == p.id for it in sel_items)
                 )
+                set_action_tooltip(act_p, describe_profile_tooltip(p))
                 act_p.triggered.connect(
                     lambda _c=False, rs=list(sel_rows), pr=p: self._set_rows_profile_override(rs, pr.clone())
                 )
@@ -1521,6 +2019,7 @@ class MainWindow(QMainWindow):
                     act_p.setChecked(
                         all(it.profile_override is not None and it.profile_override.id == p.id for it in sel_items)
                     )
+                    set_action_tooltip(act_p, describe_profile_tooltip(p))
                     act_p.triggered.connect(
                         lambda _c=False, rs=list(sel_rows), pr=p: self._set_rows_profile_override(rs, pr.clone())
                     )
@@ -1529,8 +2028,22 @@ class MainWindow(QMainWindow):
             # Quick Override Submenu (per-file Quality, Color Mode, Page Size, Resolution, Format)
             quick_menu = menu.addMenu(f"Quick Override{target_sfx}")
             quick_menu.setEnabled(is_idle)
+            set_menu_tooltip(
+                quick_menu,
+                format_tooltip(
+                    "Quick Per-File Field Override",
+                    "Override an individual setting (Output Quality, Color Mode, Page Size, Resolution, or Output Format) on only the selected file(s) without affecting the rest of the queue.",
+                ),
+            )
 
             qm_qual = quick_menu.addMenu("Output Quality")
+            set_menu_tooltip(
+                qm_qual,
+                format_tooltip(
+                    "Override Output Quality",
+                    "Set a specific compression/quality preset for the selected file(s) only.",
+                ),
+            )
             for qp in (
                 QualityPreset.MATCH_SOURCE,
                 QualityPreset.HIGH,
@@ -1539,6 +2052,7 @@ class MainWindow(QMainWindow):
                 QualityPreset.ULTRA_COMPACT,
             ):
                 aq = QAction(qp.label, self)
+                set_action_tooltip(aq, QUALITY_PRESET_TOOLTIPS[qp.value])
                 aq.triggered.connect(
                     lambda _c=False, rs=list(sel_rows), val=qp: self._apply_quick_field_override(
                         rs, quality=val
@@ -1547,8 +2061,16 @@ class MainWindow(QMainWindow):
                 qm_qual.addAction(aq)
 
             qm_col = quick_menu.addMenu("Color Mode")
+            set_menu_tooltip(
+                qm_col,
+                format_tooltip(
+                    "Override Color Mode",
+                    "Force Auto, 24-bit RGB Color, 8-bit Grayscale, or 1-bit Black & White on only the selected file(s).",
+                ),
+            )
             for cm in (ColorMode.AUTO, ColorMode.COLOR, ColorMode.GRAYSCALE, ColorMode.BW_1BIT):
                 ac = QAction(cm.label, self)
+                set_action_tooltip(ac, COLOR_MODE_TOOLTIPS[cm.value])
                 ac.triggered.connect(
                     lambda _c=False, rs=list(sel_rows), val=cm: self._apply_quick_field_override(
                         rs, color_mode=val
@@ -1557,6 +2079,13 @@ class MainWindow(QMainWindow):
                 qm_col.addAction(ac)
 
             qm_ps = quick_menu.addMenu("Page Size")
+            set_menu_tooltip(
+                qm_ps,
+                format_tooltip(
+                    "Override Page Size",
+                    "Keep native physical page dimensions or fit every page onto US Letter, A4, US Legal, or 6×9 Trade Book for only the selected file(s).",
+                ),
+            )
             for pm in (
                 PageSizeMode.NATIVE,
                 PageSizeMode.LETTER,
@@ -1565,6 +2094,7 @@ class MainWindow(QMainWindow):
                 PageSizeMode.TRADE_6X9,
             ):
                 ap = QAction(pm.label, self)
+                set_action_tooltip(ap, PAGE_SIZE_TOOLTIPS[pm.value])
                 ap.triggered.connect(
                     lambda _c=False, rs=list(sel_rows), val=pm: self._apply_quick_field_override(
                         rs, page_size_mode=val
@@ -1573,7 +2103,15 @@ class MainWindow(QMainWindow):
                 qm_ps.addAction(ap)
 
             qm_dpi = quick_menu.addMenu("Resolution")
+            set_menu_tooltip(
+                qm_dpi,
+                format_tooltip(
+                    "Override Output Resolution (DPI)",
+                    "Use automatic preset resolution caps or force an exact target DPI (150–600 DPI) for only the selected file(s).",
+                ),
+            )
             act_dpi_auto = QAction("Auto (Use Preset Caps)", self)
+            set_action_tooltip(act_dpi_auto, QUICK_DPI_TOOLTIPS["auto"])
             act_dpi_auto.triggered.connect(
                 lambda _c=False, rs=list(sel_rows): self._apply_quick_field_override(rs, target_dpi=0)
             )
@@ -1581,6 +2119,7 @@ class MainWindow(QMainWindow):
             qm_dpi.addSeparator()
             for dpi_v in (150, 200, 300, 400, 600):
                 ad = QAction(f"{dpi_v} DPI Target", self)
+                set_action_tooltip(ad, QUICK_DPI_TOOLTIPS[f"dpi:{dpi_v}"])
                 ad.triggered.connect(
                     lambda _c=False, rs=list(sel_rows), val=dpi_v: self._apply_quick_field_override(
                         rs, target_dpi=val
@@ -1589,8 +2128,16 @@ class MainWindow(QMainWindow):
                 qm_dpi.addAction(ad)
 
             qm_fmt = quick_menu.addMenu("Output Format")
+            set_menu_tooltip(
+                qm_fmt,
+                format_tooltip(
+                    "Override Output Format",
+                    "Choose PDF, Multi-Page TIFF, CBZ image archive, or Extracted Plain Text for only the selected file(s).",
+                ),
+            )
             for ofmt in (OutputFormat.PDF, OutputFormat.TIFF, OutputFormat.CBZ, OutputFormat.TXT):
                 af = QAction(ofmt.label, self)
+                set_action_tooltip(af, OUTPUT_FORMAT_TOOLTIPS[ofmt.value])
                 af.triggered.connect(
                     lambda _c=False, rs=list(sel_rows), val=ofmt: self._apply_quick_field_override(
                         rs, output_format=val
@@ -1605,17 +2152,44 @@ class MainWindow(QMainWindow):
             )
             act_custom = QAction(cust_lbl, self)
             act_custom.setEnabled(is_idle)
+            set_action_tooltip(
+                act_custom,
+                format_tooltip(
+                    "Full Per-File Output Customization",
+                    f"Opens the complete 5-tab customization dialog to configure bespoke color, codec, layout, PDF/A, security, or naming overrides exclusively for {'these ' + str(n_sel) + ' selected files' if n_sel > 1 else 'this file'}.",
+                    note="Changes apply only to the selected file(s) and do not alter your global active profile.",
+                ),
+            )
             act_custom.triggered.connect(lambda: self._customize_rows(list(sel_rows)))
             menu.addAction(act_custom)
 
             act_range = QAction(f"Set Custom Page Range{target_sfx}...", self)
             act_range.setEnabled(is_idle)
+            set_action_tooltip(
+                act_range,
+                format_tooltip(
+                    "Set Custom Page Range",
+                    "Convert only a specific subset of pages for the selected file(s) instead of the entire document.",
+                    details=[
+                        "Supported syntax: Single pages ('5'), ranges ('1-20', '30-end'), comma-separated combinations ('1-5, 12, 40-60'), and 'odd' / 'even'.",
+                        "Reset: Leave the input blank to restore converting all pages.",
+                    ],
+                ),
+            )
             act_range.triggered.connect(lambda: self._set_rows_page_range(list(sel_rows)))
             menu.addAction(act_range)
 
             act_copy_ov = QAction("Copy Override Settings", self)
             act_copy_ov.setEnabled(
                 primary_item is not None and primary_item.profile_override is not None
+            )
+            set_action_tooltip(
+                act_copy_ov,
+                format_tooltip(
+                    "Copy Per-File Override Settings",
+                    "Copies this file's custom profile override (including any custom page range) into an internal clipboard so you can paste it onto other queue rows.",
+                    note="Enabled when the clicked file currently has a per-file override.",
+                ),
             )
             act_copy_ov.triggered.connect(lambda: self._copy_override_from_row(primary_row))
             menu.addAction(act_copy_ov)
@@ -1627,12 +2201,27 @@ class MainWindow(QMainWindow):
             )
             act_paste_ov = QAction(f"Paste Override Settings{paste_name}{target_sfx}", self)
             act_paste_ov.setEnabled(is_idle and self._copied_override_profile is not None)
+            set_action_tooltip(
+                act_paste_ov,
+                format_tooltip(
+                    "Paste Copied Override Settings",
+                    "Applies the previously copied per-file override settings onto all currently selected queue row(s).",
+                    note="First choose 'Copy Override Settings' on a file with an override to enable this action.",
+                ),
+            )
             act_paste_ov.triggered.connect(lambda: self._paste_override_to_rows(list(sel_rows)))
             menu.addAction(act_paste_ov)
 
             if any(it.has_override for it in sel_items):
                 act_clear_ov = QAction(f"Clear File Overrides{target_sfx}", self)
                 act_clear_ov.setEnabled(is_idle)
+                set_action_tooltip(
+                    act_clear_ov,
+                    format_tooltip(
+                        "Clear Per-File Overrides",
+                        "Removes per-file profile and page-range overrides from the selected row(s) so they revert to the global active profile.",
+                    ),
+                )
                 act_clear_ov.triggered.connect(lambda: self._set_rows_profile_override(list(sel_rows), None))
                 menu.addAction(act_clear_ov)
 
@@ -1641,21 +2230,49 @@ class MainWindow(QMainWindow):
             # --- 3. Checkboxes, Queue Reordering & Re-inspection ---
             act_chk_on = QAction(f"Check Selected{target_sfx}", self)
             act_chk_on.setEnabled(any(not it.checked for it in sel_items))
+            set_action_tooltip(
+                act_chk_on,
+                format_tooltip(
+                    "Check Selected Files",
+                    "Marks the selected row(s) as checked so they will be included when you click Convert.",
+                ),
+            )
             act_chk_on.triggered.connect(lambda: self._set_rows_checked(list(sel_rows), True))
             menu.addAction(act_chk_on)
 
             act_chk_off = QAction(f"Uncheck Selected{target_sfx}", self)
             act_chk_off.setEnabled(any(it.checked for it in sel_items))
+            set_action_tooltip(
+                act_chk_off,
+                format_tooltip(
+                    "Uncheck Selected Files",
+                    "Unchecks the selected row(s) so they remain in the queue for previewing but are skipped when clicking Convert.",
+                ),
+            )
             act_chk_off.triggered.connect(lambda: self._set_rows_checked(list(sel_rows), False))
             menu.addAction(act_chk_off)
 
             act_chk_only = QAction(f"Check Only Selected{target_sfx}", self)
             act_chk_only.setEnabled(len(self.items) > n_sel or any(not it.checked for it in sel_items))
+            set_action_tooltip(
+                act_chk_only,
+                format_tooltip(
+                    "Check Only Selected Files",
+                    "Checks the selected row(s) and unchecks every other file in the queue for quick focused batch runs.",
+                ),
+            )
             act_chk_only.triggered.connect(lambda: self._check_only_rows(list(sel_rows)))
             menu.addAction(act_chk_only)
 
             move_menu = menu.addMenu(f"Move in Queue{target_sfx}")
             move_menu.setEnabled(is_idle and len(self.items) > 1)
+            set_menu_tooltip(
+                move_menu,
+                format_tooltip(
+                    "Reorder Files in Queue",
+                    "Changes the processing order in which checked files will be converted during a batch run.",
+                ),
+            )
             can_move_up = is_idle and any(r > idx_i for idx_i, r in enumerate(sel_rows))
             can_move_down = is_idle and any(
                 r < len(self.items) - (n_sel - idx_i) for idx_i, r in enumerate(sel_rows)
@@ -1663,26 +2280,62 @@ class MainWindow(QMainWindow):
 
             act_mv_top = QAction("Move to Top", self)
             act_mv_top.setEnabled(can_move_up)
+            set_action_tooltip(
+                act_mv_top,
+                format_tooltip(
+                    "Move to Top of Queue",
+                    "Moves the selected file(s) to the very beginning of the conversion queue so they are converted first.",
+                ),
+            )
             act_mv_top.triggered.connect(lambda: self._move_rows_in_queue(list(sel_rows), "top"))
             move_menu.addAction(act_mv_top)
 
             act_mv_up = QAction("Move Up", self)
             act_mv_up.setEnabled(can_move_up)
+            set_action_tooltip(
+                act_mv_up,
+                format_tooltip(
+                    "Move Up One Position",
+                    "Shifts the selected file(s) one row higher in the conversion queue.",
+                ),
+            )
             act_mv_up.triggered.connect(lambda: self._move_rows_in_queue(list(sel_rows), "up"))
             move_menu.addAction(act_mv_up)
 
             act_mv_down = QAction("Move Down", self)
             act_mv_down.setEnabled(can_move_down)
+            set_action_tooltip(
+                act_mv_down,
+                format_tooltip(
+                    "Move Down One Position",
+                    "Shifts the selected file(s) one row lower in the conversion queue.",
+                ),
+            )
             act_mv_down.triggered.connect(lambda: self._move_rows_in_queue(list(sel_rows), "down"))
             move_menu.addAction(act_mv_down)
 
             act_mv_bot = QAction("Move to Bottom", self)
             act_mv_bot.setEnabled(can_move_down)
+            set_action_tooltip(
+                act_mv_bot,
+                format_tooltip(
+                    "Move to Bottom of Queue",
+                    "Moves the selected file(s) to the very end of the conversion queue so they are converted last.",
+                ),
+            )
             act_mv_bot.triggered.connect(lambda: self._move_rows_in_queue(list(sel_rows), "bottom"))
             move_menu.addAction(act_mv_bot)
 
             act_reinspect = QAction(f"Re-inspect Selected{target_sfx}", self)
             act_reinspect.setEnabled(is_idle and self.engine.is_available())
+            set_action_tooltip(
+                act_reinspect,
+                format_tooltip(
+                    "Re-inspect Source DjVu Metadata",
+                    "Re-runs DjVuLibre structural inspection (page count, dimensions, color/MRC chunks, DPI, bookmarks, and OCR text availability) for the selected file(s).",
+                    note="Useful if the source file was modified on disk or previously failed inspection before DjVuLibre was configured.",
+                ),
+            )
             act_reinspect.triggered.connect(lambda: self._reinspect_rows(list(sel_rows)))
             menu.addAction(act_reinspect)
 
@@ -1691,6 +2344,13 @@ class MainWindow(QMainWindow):
             # --- 4. Open, Explorer & Clipboard Utilities ---
             act_open_src = QAction("Open Source DjVu", self)
             act_open_src.setEnabled(primary_item is not None and primary_item.source_path.is_file())
+            set_action_tooltip(
+                act_open_src,
+                format_tooltip(
+                    "Open Source DjVu File",
+                    "Launches the original .djvu/.djv document in your system's default DjVu viewer application.",
+                ),
+            )
             act_open_src.triggered.connect(
                 lambda: self._open_file(primary_item.source_path) if primary_item else None
             )
@@ -1698,6 +2358,13 @@ class MainWindow(QMainWindow):
 
             act_reveal_src = QAction("Show Source in Explorer", self)
             act_reveal_src.setEnabled(primary_item is not None and primary_item.source_path.exists())
+            set_action_tooltip(
+                act_reveal_src,
+                format_tooltip(
+                    "Show Source File in File Explorer",
+                    "Opens Windows File Explorer to the folder containing the original DjVu file and highlights it.",
+                ),
+            )
             act_reveal_src.triggered.connect(
                 lambda: self._reveal_in_explorer(primary_item.source_path) if primary_item else None
             )
@@ -1711,15 +2378,36 @@ class MainWindow(QMainWindow):
             if has_out and primary_item is not None and primary_item.result.output_path is not None:
                 out_p = primary_item.result.output_path
                 act_open_out = QAction("Open Converted Output", self)
+                set_action_tooltip(
+                    act_open_out,
+                    format_tooltip(
+                        "Open Converted Output File",
+                        f"Opens the newly converted file ({out_p.name}) in your default system viewer.",
+                    ),
+                )
                 act_open_out.triggered.connect(lambda _c=False, p=out_p: self._open_file(p))
                 menu.addAction(act_open_out)
 
                 act_reveal_out = QAction("Show Output in Explorer", self)
+                set_action_tooltip(
+                    act_reveal_out,
+                    format_tooltip(
+                        "Show Converted Output in File Explorer",
+                        f"Opens Windows File Explorer directly to {out_p.parent} and selects {out_p.name}.",
+                    ),
+                )
                 act_reveal_out.triggered.connect(lambda _c=False, p=out_p: self._reveal_in_explorer(p))
                 menu.addAction(act_reveal_out)
 
             copy_path_lbl = f"Copy File Paths ({n_sel})" if n_sel > 1 else "Copy File Path"
             act_copy_paths = QAction(copy_path_lbl, self)
+            set_action_tooltip(
+                act_copy_paths,
+                format_tooltip(
+                    "Copy Source File Path(s)",
+                    f"Copies the full Windows file path{'s (one per line)' if n_sel > 1 else ''} of the selected DjVu file{'s' if n_sel > 1 else ''} to the system clipboard.",
+                ),
+            )
             act_copy_paths.triggered.connect(lambda: self._copy_paths_for_rows(list(sel_rows)))
             menu.addAction(act_copy_paths)
 
@@ -1731,6 +2419,14 @@ class MainWindow(QMainWindow):
             act_rem_sel = QAction(rem_lbl, self)
             act_rem_sel.setShortcut(QKeySequence(Qt.Key.Key_Delete))
             act_rem_sel.setEnabled(is_idle)
+            set_action_tooltip(
+                act_rem_sel,
+                format_tooltip(
+                    "Remove from Conversion Queue",
+                    f"Removes the selected {'files (' + str(n_sel) + ')' if n_sel > 1 else 'file'} from the queue list without deleting any files on disk.",
+                    note="Shortcut: Delete key.",
+                ),
+            )
             act_rem_sel.triggered.connect(lambda: self._remove_rows(list(sel_rows)))
             menu.addAction(act_rem_sel)
 
@@ -1748,6 +2444,14 @@ class MainWindow(QMainWindow):
             self,
         )
         act_rem_failed.setEnabled(is_idle and len(failed_rows) > 0)
+        set_action_tooltip(
+            act_rem_failed,
+            format_tooltip(
+                "Remove All Failed Files",
+                "Clears every file in the queue that failed inspection or conversion (original files on disk are not deleted).",
+                note="Enabled when at least one failed row exists and conversion is idle.",
+            ),
+        )
         act_rem_failed.triggered.connect(lambda: self._remove_rows(failed_rows))
         menu.addAction(act_rem_failed)
 
@@ -1758,6 +2462,14 @@ class MainWindow(QMainWindow):
             self,
         )
         act_rem_comp.setEnabled(is_idle and len(completed_rows) > 0)
+        set_action_tooltip(
+            act_rem_comp,
+            format_tooltip(
+                "Remove All Completed Files",
+                "Removes already-completed rows from the queue and Results tables so only pending or failed files remain.",
+                note="Output files already saved on disk remain untouched.",
+            ),
+        )
         act_rem_comp.triggered.connect(lambda: self._remove_rows(completed_rows))
         menu.addAction(act_rem_comp)
 
@@ -2176,9 +2888,15 @@ class MainWindow(QMainWindow):
         opts = self.options_for_item(item)
         info = item.info
 
-        # --- Queue Table (9 columns) ---
+        # --- Queue Table (8 columns) ---
         c0 = self.tbl_queue.item(row, 0)
         c0.setData(ROLE_CHECKED, item.checked)
+        c0.setToolTip(
+            format_tooltip(
+                "Included in Batch" if item.checked else "Excluded from Batch",
+                f"Click to {'uncheck and skip' if item.checked else 'check and include'} '{item.filename}' when clicking Convert.",
+            )
+        )
 
         c1 = self.tbl_queue.item(row, 1)
         tip_lines = [str(item.source_path)]
@@ -2200,7 +2918,23 @@ class MainWindow(QMainWindow):
         c1.setToolTip("\n".join(tip_lines))
 
         c2 = self.tbl_queue.item(row, 2)
-        c2.setText(f"{item.page_count:,}" if info and item.page_count > 0 else "…")
+        if info and item.page_count > 0:
+            c2.setText(f"{item.page_count:,}")
+            range_str = opts.profile.page_range.strip()
+            range_note = f"Active page range filter: {range_str}" if range_str else "All pages will be converted."
+            c2.setToolTip(
+                format_tooltip(
+                    f"{item.page_count:,} Total Page{'s' if item.page_count != 1 else ''}",
+                    range_note,
+                    details=[
+                        f"Searchable OCR text: {info.text_page_count:,} of {info.page_count:,} pages",
+                        f"Embedded bookmarks: {info.bookmark_count:,}",
+                    ],
+                )
+            )
+        else:
+            c2.setText("…")
+            c2.setToolTip("Inspecting page count…")
 
         c3 = self.tbl_queue.item(row, 3)
         if info and item.page_count > 0:
@@ -2208,7 +2942,7 @@ class MainWindow(QMainWindow):
             c3.setToolTip(info.page_size_detailed)
         else:
             c3.setText("…")
-            c3.setToolTip("")
+            c3.setToolTip("Inspecting page dimensions…")
 
         c4 = self.tbl_queue.item(row, 4)
         if info and item.page_count > 0:
@@ -2216,7 +2950,7 @@ class MainWindow(QMainWindow):
             c4.setToolTip(info.color_detailed)
         else:
             c4.setText("…")
-            c4.setToolTip("")
+            c4.setToolTip("Inspecting color & layer encoding…")
 
         c5 = self.tbl_queue.item(row, 5)
         if info and item.page_count > 0:
@@ -2224,7 +2958,7 @@ class MainWindow(QMainWindow):
             c5.setToolTip(info.dpi_detailed)
         else:
             c5.setText("…")
-            c5.setToolTip("")
+            c5.setToolTip("Inspecting scan DPI…")
 
         c6 = self.tbl_queue.item(row, 6)
         if info and not info.inspect_error and item.page_count > 0:
@@ -2241,18 +2975,29 @@ class MainWindow(QMainWindow):
             c6.setToolTip(info.inspect_error or "Unreadable DjVu file")
         else:
             c6.setText("…")
-            c6.setToolTip("")
+            c6.setToolTip("Estimating output size…")
 
         c7 = self.tbl_queue.item(row, 7)
         c7.setText(item.status.display_text)
         c7.setData(ROLE_STATUS, item.status.value)
         c7.setData(ROLE_PROGRESS, item.progress)
+        status_tip_detail = item.result.notes or item.result.error_message or ""
+        if item.status == QueueStatus.CONVERTING:
+            c7.setToolTip(f"Converting: {item.progress}% complete")
+        elif item.status == QueueStatus.PAUSED:
+            c7.setToolTip(f"Paused at {item.progress}% — click Resume to continue")
+        elif status_tip_detail:
+            c7.setToolTip(f"Status: {item.status.display_text}\n{status_tip_detail}")
+        else:
+            c7.setToolTip(f"Status: {item.status.display_text}")
 
         # --- Results Table ---
         r0 = self.tbl_results.item(row, 0)
         r0.setText(item.filename)
         r0.setToolTip(
-            str(item.result.output_path) if item.result.output_path else str(item.source_path)
+            f"Output: {item.result.output_path}\nDouble-click to open, or right-click for Explorer options."
+            if item.result.output_path
+            else f"Source: {item.source_path}"
         )
         r0.setData(ROLE_STATUS, item.status.value)
         r0.setData(ROLE_IS_RESULTS_TABLE, True)
@@ -2260,14 +3005,37 @@ class MainWindow(QMainWindow):
         r1 = self.tbl_results.item(row, 1)
         if item.status == QueueStatus.CONVERTING:
             r1.setText(f"Converting ({item.progress}%)")
+            r1.setToolTip(f"Actively converting ({item.progress}% complete)")
         else:
             r1.setText(item.status.display_text)
+            r1.setToolTip(
+                f"Status: {item.status.display_text}\n{item.result.error_message}"
+                if item.result.error_message
+                else f"Status: {item.status.display_text}"
+            )
 
         r2 = self.tbl_results.item(row, 2)
         if item.status == QueueStatus.COMPLETED and item.result.output_size_bytes > 0:
             r2.setText(format_bytes(item.result.output_size_bytes))
+            if info and info.file_size_bytes > 0:
+                delta = int(
+                    round(
+                        ((item.result.output_size_bytes - info.file_size_bytes) / float(info.file_size_bytes))
+                        * 100
+                    )
+                )
+                sign = "+" if delta > 0 else ""
+                r2.setToolTip(
+                    f"Final Output Size: {format_bytes(item.result.output_size_bytes)} ({item.result.output_size_bytes:,} bytes)\n"
+                    f"Source DjVu Size: {format_bytes(info.file_size_bytes)} ({sign}{delta}%)"
+                )
+            else:
+                r2.setToolTip(
+                    f"Final Output Size: {format_bytes(item.result.output_size_bytes)} ({item.result.output_size_bytes:,} bytes)"
+                )
         else:
             r2.setText("—")
+            r2.setToolTip("Final output size will appear here after conversion completes.")
 
         r3 = self.tbl_results.item(row, 3)
         r3.setData(ROLE_PRESERVED, item.result.text_preserved.value)
@@ -2276,8 +3044,12 @@ class MainWindow(QMainWindow):
             r3.setToolTip(f"Preserved searchable text on {item.result.preserved_text_pages:,} page(s)")
         elif item.result.text_preserved == PreservedState.NONE_IN_SOURCE:
             r3.setToolTip("Source DjVu had no embedded searchable text layer")
+        elif item.result.text_preserved == PreservedState.DISABLED:
+            r3.setToolTip("Searchable text preservation was unchecked or unsupported for this output format")
+        elif item.result.text_preserved == PreservedState.NO:
+            r3.setToolTip("Embedded text could not be preserved for this document")
         else:
-            r3.setToolTip("")
+            r3.setToolTip("Pending conversion")
 
         r4 = self.tbl_results.item(row, 4)
         r4.setData(ROLE_PRESERVED, item.result.bookmarks_preserved.value)
@@ -2286,18 +3058,23 @@ class MainWindow(QMainWindow):
             r4.setToolTip(f"Preserved {item.result.preserved_bookmark_count:,} bookmark(s)")
         elif item.result.bookmarks_preserved == PreservedState.NONE_IN_SOURCE:
             r4.setToolTip("Source DjVu had no embedded bookmarks")
+        elif item.result.bookmarks_preserved == PreservedState.DISABLED:
+            r4.setToolTip("Bookmark preservation was unchecked or unsupported for this output format")
+        elif item.result.bookmarks_preserved == PreservedState.NO:
+            r4.setToolTip("Embedded bookmarks could not be preserved for this document")
         else:
-            r4.setToolTip("")
+            r4.setToolTip("Pending conversion")
 
         r5 = self.tbl_results.item(row, 5)
         if item.status == QueueStatus.CONVERTING:
             r5.setText("Converting...")
+            r5.setToolTip("Conversion is currently in progress.")
         elif item.result.notes:
             r5.setText(item.result.notes)
             r5.setToolTip(item.result.notes)
         else:
             r5.setText("—")
-            r5.setToolTip("")
+            r5.setToolTip("Conversion diagnostics, codecs, and elapsed time will appear here once finished.")
 
     # --- Checkbox & Selection Events ---
 
@@ -2909,10 +3686,21 @@ class MainWindow(QMainWindow):
             return
         item = self.items[row]
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
 
         act_open = QAction("Open Converted Output", self)
         has_output = bool(item.result.output_path and item.result.output_path.is_file())
         act_open.setEnabled(has_output)
+        set_action_tooltip(
+            act_open,
+            format_tooltip(
+                "Open Converted Output",
+                f"Opens '{item.result.output_path.name}' in your system's default viewer."
+                if (has_output and item.result.output_path)
+                else "Opens the converted output file once conversion has completed.",
+                note="Shortcut: Double-click any completed row in the Results table.",
+            ),
+        )
         act_open.triggered.connect(
             lambda _c=False, p=item.result.output_path: self._open_file(p) if p else None
         )
@@ -2922,6 +3710,15 @@ class MainWindow(QMainWindow):
         act_reveal = QAction(reveal_label, self)
         target_reveal = item.result.output_path if has_output else item.source_path
         act_reveal.setEnabled(target_reveal is not None and target_reveal.exists())
+        set_action_tooltip(
+            act_reveal,
+            format_tooltip(
+                reveal_label,
+                f"Opens Windows File Explorer and highlights '{target_reveal.name}' in its folder."
+                if target_reveal
+                else "Opens Windows File Explorer to the file's directory.",
+            ),
+        )
         act_reveal.triggered.connect(
             lambda _c=False, p=target_reveal: self._reveal_in_explorer(p) if p else None
         )

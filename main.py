@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 from app.main_window import MainWindow
 from app.settings_store import get_app_base_dir, get_resource_dir
 from app.styles import apply_light_palette, build_stylesheet
+from app.tooltips import install_persistent_tooltips
 
 
 def _load_app_icon() -> QIcon:
@@ -53,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
 
     apply_light_palette(app)
     app.setStyleSheet(build_stylesheet())
+    install_persistent_tooltips(app)
 
     window = MainWindow()
     if not app_icon.isNull():
