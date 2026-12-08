@@ -3,14 +3,30 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
 from .models import AppSettings, ConflictPolicy
 
 
+def get_app_base_dir() -> Path:
+    """Return the writable application root directory (next to the .exe when frozen)."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def get_resource_dir() -> Path:
+    """Return the read-only bundled resource root (_MEIPASS when frozen, app root otherwise)."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass).resolve()
+    return get_app_base_dir()
+
+
 def get_settings_file_path() -> Path:
-    return Path(__file__).resolve().parent.parent / "settings.json"
+    return get_app_base_dir() / "settings.json"
 
 
 def load_app_settings() -> AppSettings:

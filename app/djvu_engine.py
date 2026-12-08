@@ -413,6 +413,14 @@ def find_djvulibre_dir(preferred_dir: str = "") -> Optional[Path]:
         if is_valid_dir(p):
             return p
 
+    from .settings_store import get_app_base_dir, get_resource_dir
+
+    for base in (get_app_base_dir(), get_resource_dir()):
+        for rel in (("tools", "djvulibre"), ("tools",)):
+            cand = base.joinpath(*rel)
+            if is_valid_dir(cand):
+                return cand
+
     for raw in CANDIDATE_DJVULIBRE_DIRS:
         p = Path(raw)
         if is_valid_dir(p):

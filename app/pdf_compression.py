@@ -69,11 +69,14 @@ def find_jbig2_exe(
         if hit is not None:
             return hit
 
-    # Check local tools/ directory inside project if user placed jbig2.exe there
-    proj_tools = Path(__file__).resolve().parent.parent / "tools"
-    hit = check_candidate(proj_tools)
-    if hit is not None:
-        return hit
+    # Check local tools/ directories inside portable/project folder
+    from .settings_store import get_app_base_dir, get_resource_dir
+
+    for base in (get_app_base_dir(), get_resource_dir()):
+        for rel in (("tools",), ("tools", "jbig2enc")):
+            hit = check_candidate(base.joinpath(*rel))
+            if hit is not None:
+                return hit
 
     for d in extra_dirs:
         if d is not None:
@@ -1536,6 +1539,14 @@ def apply_pdfa_2b_metadata(
 
 def find_qpdf_exe() -> Optional[Path]:
     """Locate optional `qpdf` binary for Fast Web View (PDF linearization)."""
+    from .settings_store import get_app_base_dir, get_resource_dir
+
+    exe_name = "qpdf.exe" if os.name == "nt" else "qpdf"
+    for base in (get_app_base_dir(), get_resource_dir()):
+        for rel in (("tools", exe_name), ("tools", "qpdf", exe_name)):
+            cand = base.joinpath(*rel)
+            if cand.is_file():
+                return cand
     which_hit = shutil.which("qpdf")
     if which_hit:
         return Path(which_hit).resolve()

@@ -12,17 +12,19 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from app.main_window import MainWindow
+from app.settings_store import get_app_base_dir, get_resource_dir
 from app.styles import apply_light_palette, build_stylesheet
 
 
 def _load_app_icon() -> QIcon:
-    assets_dir = Path(__file__).resolve().parent / "app" / "assets"
-    for name in ("app_icon.ico", "app_icon.png"):
-        candidate = assets_dir / name
-        if candidate.is_file():
-            icon = QIcon(str(candidate))
-            if not icon.isNull():
-                return icon
+    for base in (get_resource_dir(), get_app_base_dir()):
+        assets_dir = base / "app" / "assets"
+        for name in ("app_icon.ico", "app_icon.png"):
+            candidate = assets_dir / name
+            if candidate.is_file():
+                icon = QIcon(str(candidate))
+                if not icon.isNull():
+                    return icon
     return QIcon()
 
 
