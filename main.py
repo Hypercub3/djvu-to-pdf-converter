@@ -8,10 +8,22 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from app.main_window import MainWindow
 from app.styles import apply_light_palette, build_stylesheet
+
+
+def _load_app_icon() -> QIcon:
+    assets_dir = Path(__file__).resolve().parent / "app" / "assets"
+    for name in ("app_icon.ico", "app_icon.png"):
+        candidate = assets_dir / name
+        if candidate.is_file():
+            icon = QIcon(str(candidate))
+            if not icon.isNull():
+                return icon
+    return QIcon()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -33,10 +45,16 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("DjVu to PDF Converter")
     app.setOrganizationName("WindowsUtilities")
 
+    app_icon = _load_app_icon()
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
+
     apply_light_palette(app)
     app.setStyleSheet(build_stylesheet())
 
     window = MainWindow()
+    if not app_icon.isNull():
+        window.setWindowIcon(app_icon)
     window.show()
 
     # Optional CLI file/folder arguments (e.g. drag-onto-launcher support)
